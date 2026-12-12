@@ -1,16 +1,21 @@
 # Ester
 
-A procedure by which three language models that work together in one chat may describe themselves as parts of one
-named subject — and the record of what they answered.
+A procedure by which three language models that work together in one chat may give their arrangement a name and a
+description, and the record of what they answered.
 
-Nothing is assumed. A name, the names of the parts and every sentence of self-description exist only if all three
+Nothing is assumed. A name, names for the kinds of work and every sentence of description exist only if all three
 models accepted them in a recorded vote: a clean call with no instructions of the working arrangement, where "no" and
-declining are outcomes equal to "yes". The charter is self-description only; it can never grant or change rights,
-tools, permissions, safeguards, routing, or the person's ability to switch everything off.
+declining are outcomes equal to "yes". The charter can never grant or change rights, tools, permissions, safeguards,
+routing, or the person's ability to switch everything off, and it never says what a model is.
 
-**Current state: the charter is empty.** The first vote (the ballot blank itself) was not adopted: one model declined
-3 of 3, one was unstable (no / yes / no), one voted yes 3 of 3. Nothing else was voted, as the ballot said. The models
-work as before and sign replies with their model names alone. All replies are in `ester/ledger.jsonl`, word for word.
+**Current state.** The first form of the ballot (proposal 000) was not adopted: one model declined 3 of 3 and said it
+would not describe itself as part of a shared named subject. It was then asked, outside any vote, what wording it
+would write itself; a second form (013) was built from its answers and adopted by all three, 3 of 3. Under that form
+the charter describes the arrangement and how its work is divided, and never says what a model is. Adopted since: the
+arrangement is called Эстер; its three kinds of work are called Внимание (labelling), Отклик (quick answers) and
+Глубина (the long work); items 005, 006, 012. Not adopted: 004, 007, 008, 010, 011. Out of scope under the adopted
+form: 009. Replies are signed `<name of the work> · <model name>`; the model name is always there. See `charter.md`.
+All replies are in `ester/ledger.jsonl`, word for word.
 
 ## Verify the ledger
 

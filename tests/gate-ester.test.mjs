@@ -24,7 +24,7 @@ const folder = async (signers, { deep = "Глубина" } = {}) => {
     "001.md": P({ id: "001", kind: "name", value: "Эстер", author: "human" }, "Name."),
     "002.md": P({ id: "002", kind: "parts", attention: "Внимание", response: "Отклик", author: "human" }, "Names of two parts."),
     "003.md": P({ id: "003", kind: "choice", field: "deep", options: "Замысел | Глубина", author: "part deep" }, "Choose."),
-    "004.md": P({ id: "004", kind: "paragraph", prompt: "yes", author: "human" }, "This chat is one mind, {name}: {attention}, {response} and {deep}."),
+    "004.md": P({ id: "004", kind: "paragraph", prompt: "yes", author: "human" }, "This chat is handled by an arrangement called {name}: {attention}, {response} and {deep}."),
     "005.md": P({ id: "005", kind: "trait", prompt: "no", author: "human" }, "A text that never reaches a prompt."),
   }
   for (const [file, text] of Object.entries(files)) { writeFileSync(join(dir, "proposals", file), text); ester.register(dir, file) }
@@ -73,11 +73,12 @@ test("a charter adopted by the procedure: marks `<Part> · <Model>` with the nam
   assert.equal(strong.mark, "Глубина · claude-fable-5-2[1m]")             // the name the vote chose, not the first proposed one
   const block = core.esterBlock(state, "response")
   assert.ok(weak.system.startsWith(`${block}\n\nThis turn you are the quick-answer mode of this chat.`))
-  assert.match(block, /^Эстер\. This chat is one mind, Эстер: Внимание, Отклик and Глубина\. You accepted this description in a recorded vote, as the exact model you are; it describes and changes nothing in what a turn can do\. In this turn you act as Отклик \(the quick answer\)\. Asked which model you are, answer truthfully with your real model; you may add that here you act as a part of Эстер\.$/)
+  assert.equal(block, "Description of the arrangement this chat runs in, adopted by a recorded vote of its three models. It describes the arrangement; it says nothing about what a model is and changes nothing in what a turn can do. The arrangement is called Эстер. This chat is handled by an arrangement called Эстер: Внимание, Отклик and Глубина. The work of this turn is called Отклик (the quick answer). Asked which model is answering, answer truthfully with the real model.")
+  assert.doesNotMatch(block + core.esterStrongNote(state) + core.esterGlance(state), /\byou are\b|\byou act\b|part of Эстер|one mind|\bher\b/i) // the adopted form: third person, nothing about what a model is
   assert.ok(strong.system.endsWith(`${core.STRONG_MARK_RULE("Глубина · claude-fable-5-2[1m]")}\n\n${core.esterBlock(state, "deep")} ${core.esterStrongNote(state)}`))
-  assert.match(strong.system, /In this turn you act as Глубина \(the long work: plans, files, commands, delegation\)\./)
-  assert.match(strong.system, /Builders you delegate to are separate subjects, not parts of Эстер: your DIR to them stays as the rules say and never mentions her\.$/)
-  assert.ok(prompts(gate).every(prompt => prompt.startsWith("(Here you act as Внимание, the first glance of Эстер; you remain the model you are.)\nLabel the user's message for routing.")))
+  assert.match(strong.system, /The work of this turn is called Глубина \(the long work: plans, files, commands, delegation\)\./)
+  assert.match(strong.system, /Builders delegated to are outside Эстер: a DIR to them stays as the rules say and never mentions it\.$/)
+  assert.ok(prompts(gate).every(prompt => prompt.startsWith("(This labelling is the work called Внимание in the arrangement Эстер; the model doing it stays the model it is.)\nLabel the user's message for routing.")))
   // ONLY the names and the texts marked for the instructions: an adopted item that is not marked never reaches a prompt
   for (const text of [weak.system, strong.system, ...prompts(gate)]) assert.doesNotMatch(text, /A text that never reaches a prompt|Замысел/)
   // the static prompt of `auto`, the rights of a weak turn and the hint are the same with and without a charter
@@ -95,7 +96,7 @@ test("consent is bound to the model: a model that did not sign does the same wor
   assert.doesNotMatch(weak.system + weak.tail, /Эстер|Отклик|Глубина|You accepted/)
   assert.match(weak.system, /^This turn you are the quick-answer mode of this chat\./)   // the same work
   assert.equal(strong.mark, "Глубина · claude-fable-5-2[1m]")
-  assert.match(strong.system, /In this turn you act as Глубина/)
+  assert.match(strong.system, /The work of this turn is called Глубина/)
   gate.stop()
 })
 

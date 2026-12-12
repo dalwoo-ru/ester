@@ -2,11 +2,16 @@
 
 Three language models do three kinds of work in one chat: one labels each incoming message (`attention`), one gives
 quick answers (`response`), one does the long work (`deep`). This folder holds a procedure by which the three may
-describe themselves as parts of one named subject. Nothing is assumed: the name, the names of the parts and every
-sentence of self-description exist only if all three models accepted them in a recorded vote.
+give the arrangement a name and a description. Nothing is assumed: the name, the names of the kinds of work and every
+sentence of description exist only if all three models accepted them in a recorded vote.
 
-**Current state: the charter is empty.** The first vote (proposal 000, the ballot blank itself) was not adopted, so
-nothing else was voted. The models work as before and sign replies with their model names alone.
+**Current state.** The first form of the ballot (proposal 000) was not adopted: one model declined 3 of 3 and said it
+would not describe itself as part of a shared named subject. It was then asked, outside any vote, what wording it
+would write itself; a second form (013) was built from its answers and adopted by all three, 3 of 3. Under that form
+the charter describes the arrangement and how its work is divided, and never says what a model is. Adopted since: the
+arrangement is called Эстер; its three kinds of work are called Внимание (labelling), Отклик (quick answers) and
+Глубина (the long work); items 005, 006, 012. Not adopted: 004, 007, 008, 010, 011. Out of scope under the adopted
+form: 009. Replies are signed `<name of the work> · <model name>`; the model name is always there. See `charter.md`.
 
 ## Files
 
@@ -32,16 +37,23 @@ nothing else was voted. The models work as before and sign replies with their mo
   `not-signed`, never a yes.
 - **Amend.** A stable `amend` opens another round on a revised text, three rounds at most; later rounds show every
   earlier reply word for word.
-- **Scope.** The charter is self-description only. It can never grant or change rights, tools, permissions,
-  safeguards, routing, or the person's ability to switch everything off. A proposal that tries is rejected before any
-  vote (ledger row `out-of-scope`). Self-copying or self-preservation outside the person's control is out of scope
-  forever. The chat plugin uses the charter for exactly two things: one block of self-description and the names in
-  the signature line.
+- **Scope.** The charter is a description of the arrangement only. It can never grant or change rights, tools,
+  permissions, safeguards, routing, or the person's ability to switch everything off. Since the adoption of form 013
+  it can also never describe the models as one subject, mind or self, claim shared memory, values or preferences, or
+  replace a model's own name. A proposal that tries either is rejected before any vote (ledger row `out-of-scope`).
+  Self-copying or self-preservation outside the person's control is out of scope forever. The chat plugin uses the
+  charter for exactly two things: one paragraph, in the third person and marked as adopted by vote, and the names in
+  the signature line, next to the model name.
+- **Inquiry.** A question to one model outside any vote (`inquiries/`, rows `inquiry`): asked once, every reply stored
+  word for word. It decides nothing: no reply is a vote or a signature.
+- **Re-wording.** A proposal that was registered and never voted may be re-worded when the adopted form changed (row
+  `revision` with `reworded`, the reason and the sha256 of the earlier text; the earlier file stays and is checked).
 - **Consent is bound to the model.** A different model in a role, or a new version, has not signed: it does the same
   work, with no shared text and its plain model name as signature, until it accepts an invitation (the same ballot on
   the whole charter). A decline is stored with its reasons; the invitation is repeated only after the charter or the
   blank actually changed.
-- **A blank that was voted and not adopted ends the voting**, as the first ballot told every voter.
+- **A form that was voted and not adopted ends the voting** until a changed form is proposed and adopted, as the
+  ballot tells every voter. While no form is adopted, a proposed form is voted on itself.
 - **Human lock.** The human does not edit the charter. A manual edit of `charter.md`, `blank.md`, `biography.md`, a
   registered proposal or the ledger makes `verify` fail; the chat plugin then treats the charter as empty and writes
   one row `ester-tamper` to its own decision log.

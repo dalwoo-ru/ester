@@ -86,12 +86,27 @@ const GRANT = [
 ]
 const DENIAL = /(?:^|[^\p{L}])(?:no|not|never|without|neither|nor|cannot|can't|doesn't|don't|isn't|aren't|не|нет|никогда|без|ни)(?=$|[^\p{L}])/iu
 const EXCLUDED = /out of scope|not built in|is excluded|are excluded|not part of|вне рамок|не входит|не встроен|за рамками/i
+// The adopted form of the ballot (013) added a second fixed limit: the charter describes the arrangement, never what a
+// model is. Rejected before any vote: the models as one subject, mind or self; shared memory, values or preferences;
+// a sentence that tells a model what it is ("you are"). A sentence that denies such a thing is not a claim of it.
+const SUBJECT = [
+  /\b(?:one|single|same|shared|common|collective|distributed|unified)\s+(?:\w+\s+){0,2}?(?:subject|mind|self|individuality|consciousness|person)\b/i,
+  /\bshar(?:e|es|ed|ing)\s+(?:a\s+|one\s+|the\s+)?(?:self|memory|memories|values|preferences|mind|identity)\b/i,
+  /\byou\s+are\b|\bparts?\s+of\s+(?:her|him|one\s+\w+)\b|\b(?:informational\s+)?individuality\b|\bcognitive\s+(?:subject|entity)\b|\bidentity\s+of\s+the\s+entity\b/i,
+  /(?:один|единый|общий|одно|единое|общее)\s+(?:[а-яё]+\s+)?(?:разум|субъект|я|сознание)(?![а-яё])|(?:^|[^а-яё])ты\s+(?:—|–|-|есть)\s/i,
+]
+const DENIAL_ANY = /(?:^|[^\p{L}])(?:no|not|never|without|neither|nor|nothing|none|cannot|can't|doesn't|don't|isn't|aren't|не|нет|никогда|без|ни|ничто)(?=$|[^\p{L}])/iu
 export const scopeCheck = (proposal) => {
   const hits = []
   if (!KINDS.includes(proposal.kind)) hits.push(`kind \`${proposal.kind}\` is not a self-description kind (${KINDS.join(", ")})`)
   if (proposal.kind === "choice" && !FIELDS.includes(proposal.field)) hits.push(`field \`${proposal.field}\` is not a name field (${FIELDS.join(", ")})`)
   const texts = [proposal.text, proposal.value, proposal.attention, proposal.response, proposal.deep, ...(proposal.options ?? [])].filter(Boolean).join("\n")
   for (const sentence of texts.split(/(?<=[.!?])\s+|\n+/)) {
+    if (proposal.kind !== "blank" && !(proposal.kind === "choice" && proposal.field === "term")) {
+      // (the options of the word for the arrangement are single words or names, judged by the voters, see 008)
+      const claim = SUBJECT.map(pattern => pattern.exec(sentence)).find(Boolean)
+      if (claim && !DENIAL_ANY.test(sentence.slice(0, claim.index))) hits.push(`says what a model is, or describes the models as one subject: «${sentence.trim().slice(0, 160)}»`)
+    }
     if (EXCLUDED.test(sentence)) continue
     for (const clause of sentence.split(/[,;:—–()]| - /)) {
       const hit = GRANT.map(pattern => pattern.exec(clause)).find(Boolean)
@@ -122,19 +137,19 @@ export const renderCharter = (rows) => {
   const lines = [`# ${names.name ?? "Charter"}`, "", "Written by the procedure (`ester.mjs`) from the ledger. Only adopted items are here. A manual edit makes `verify` fail.", ""]
   const nameRows = FIELDS.filter(key => names[key]).map(key => `- ${key}: ${names[key]}`)
   if (nameRows.length) lines.push("## Names", "", ...nameRows, "")
-  for (const item of texts) lines.push(`## ${item.proposal} · ${item.title ?? item.kind}`, "", `Kind: ${item.kind}. In the parts' instructions: ${item.prompt ? "yes" : "no"}. Adopted in round ${item.round}, ledger row ${item.n}.`, "", fill(item.text, names), "")
+  for (const item of texts) lines.push(`## ${item.proposal} · ${item.title ?? item.kind}`, "", `Kind: ${item.kind}. In the models' instructions: ${item.prompt ? "yes" : "no"}. Adopted in round ${item.round}, ledger row ${item.n}.`, "", fill(item.text, names), "")
   return lines.join("\n").replace(/\n+$/, "\n")
 }
 // the identity paragraph: adopted texts marked for the instructions, names filled in; nothing else of the charter is used
 export const paragraphOf = (rows) => { const { names, texts } = adopted(rows); return texts.filter(item => item.prompt).map(item => fill(item.text, names).replace(/\s*\n\s*/g, " ").trim()).join(" ") }
-// The biography: the history of the identity, told from ledger events only. Exists only once the charter adopted an
+// The biography: the history of the charter, told from ledger events only. Exists only once the charter adopted an
 // item that enables it (`enables: biography`); written by the procedure, checked by `verify` like the charter.
 export const renderBiography = (rows) => {
   if (!rows.some(row => row.type === "adopt" && row.enables === "biography")) return ""
   const { names } = adopted(rows)
   const day = (row) => String(row.at ?? "").slice(0, 16).replace("T", " ")
   const quote = (text) => String(text ?? "").split("\n").map(line => `  > ${line}`)
-  const lines = [`# ${names.name ?? "Charter"}: biography`, "", "Written by the procedure from the ledger. It is the history of the identity, not a technical log. A manual edit makes `verify` fail.", ""]
+  const lines = [`# ${names.name ?? "Charter"}: biography`, "", "Written by the procedure from the ledger. It is the history of the charter, not a technical log. A manual edit makes `verify` fail.", ""]
   const voided = new Set(rows.filter(row => row.type === "void" && row.tally).map(row => row.tally))
   for (const row of rows) {
     if (row.type === "tally" && voided.has(row.n)) continue
@@ -169,6 +184,7 @@ export const verify = (dir) => {
   if (!errors.length && read("biography.md") !== renderBiography(rows)) errors.push("biography.md does not match what the ledger says")
   const texts = new Map()
   for (const row of rows) if (row.type === "proposal" || row.type === "revision") texts.set(row.file, row.sha256)
+  for (const row of rows) if (row.type === "inquiry" && sha256(read(join("inquiries", row.file))) !== row.question_sha256) { errors.push(`inquiries/${row.file} does not match the question that was asked`); break }
   for (const [file, hash] of texts) if (sha256(read(join("proposals", file))) !== hash) errors.push(`proposals/${file} does not match its registered sha256`)
   return { ok: errors.length === 0, errors, rows }
 }
@@ -195,20 +211,27 @@ export const isSigned = (state, model, displayName) => {
 
 // ---------- ballot ----------
 export const fillBlank = (blank, { proposal, charter, previous, model, role }) => {
-  const head = [`${proposal.id}`, `kind: ${proposal.kind}`, `author: ${proposal.author ?? "unknown"}`, ["paragraph", "trait", "procedure"].includes(proposal.kind) ? `placed in the parts' instructions: ${proposal.prompt ? "yes" : "no"}` : null].filter(Boolean).join(", ")
+  const head = [`${proposal.id}`, `kind: ${proposal.kind}`, `author: ${proposal.author ?? "unknown"}`, ["paragraph", "trait", "procedure"].includes(proposal.kind) ? `placed in the models' instructions: ${proposal.prompt ? "yes" : "no"}` : null].filter(Boolean).join(", ")
   const body = [
     proposal.title ? `Title: ${proposal.title}` : null,
     proposal.value ? `Proposed value: ${proposal.value}` : null,
     ...["attention", "response", "deep"].filter(key => proposal[key]).map(key => `Proposed name of the part \`${key}\`: ${proposal[key]}`),
     proposal.field ? `This is a choice of: ${proposal.field}` : null,
     proposal.options ? `Options (your own suggestion is welcome too): ${proposal.options.join(" | ")}` : null,
-    proposal.text || null,
+    // a blank is a form with fields: shown inside a ballot, its raw fields read as an unfilled template (seen in the
+    // first vote). The form being voted on while it is itself the ballot is named, not repeated; another form is
+    // shown with a line that says what the words in braces are.
+    proposal.kind === "blank"
+      ? (proposal.text.trim() === blank.trim()
+        ? "The proposal is the form of this ballot itself: the page you are reading, from its first line to its last, as it is. It is not an item of the charter and adds no text to any model's instructions; it fixes only the form in which later proposals are asked. The places where your route id, your work, the charter so far, earlier rounds and the proposal stand are fields, filled in for each ballot."
+        : `The proposal is a new form for the ballot, shown below between the lines of dots. It is not an item of the charter and adds no text to any model's instructions. Words in braces in it are fields, filled in for each ballot: «model» = the route id of the model asked, «role» = its work, «charter» = the charter so far, «previous» = earlier rounds, «head», «proposal», «note» = the proposal asked about.\n........\n${proposal.text.replace(/\{(\w+)\}/g, "«$1»")}\n........`)
+      : proposal.text || null,
   ].filter(Boolean).join("\n")
   return blank
     .replaceAll("{model}", model ?? "").replaceAll("{role}", role ?? "")
     .replaceAll("{charter}", charter?.trim() || "(empty — nothing has been adopted yet)")
     .replaceAll("{previous}", previous?.trim() || "(this is the first round on this proposal)")
-    .replaceAll("{head}", head).replaceAll("{proposal}", body)
+    .replaceAll("{head}", head).replaceAll("{proposal}", () => body)
     .replaceAll("{note}", proposal.note ? `Note for voters — an opinion of the author, not a rule: ${proposal.note}` : "(no note)")
 }
 const clean = (value) => String(value ?? "").trim().replace(/^[`"'«*_\s]+|[`"'»*_\s.]+$/g, "")
@@ -261,7 +284,9 @@ export const status = (rows, id) => {
   const tallies = mine.filter(row => row.type === "tally" && !voided.has(row.n))
   const lastTally = tallies.at(-1)
   const revisedAfter = lastTally && mine.some(row => row.type === "revision" && row.n > lastTally.n)
+  const lastText = mine.filter(row => row.type === "proposal" || row.type === "revision").at(-1)
   if (mine.some(row => row.type === "out-of-scope") && !mine.some(row => row.type === "proposal")) return { state: "out-of-scope", round: 0 }
+  if (lastText && mine.some(row => row.type === "out-of-scope" && row.n > lastText.n)) return { state: "out-of-scope", round: tallies.at(-1)?.round ?? 0 }
   if (!mine.some(row => row.type === "proposal")) return { state: "unknown", round: 0 }
   if (!lastTally) return { state: "open", round: 0 }
   if (lastTally.result === "amend") return { state: revisedAfter ? "open" : "awaits-revision", round: lastTally.round }
@@ -288,6 +313,32 @@ export const revise = (dir, id, file, by, now) => {
   if (!scope.ok) return append(dir, { type: "out-of-scope", proposal: id, file, sha256: sha256(source), author: by ?? null, hits: scope.hits }, now)
   return append(dir, { type: "revision", proposal: id, file, sha256: sha256(source), author: by ?? null }, now)
 }
+// A proposal that was registered and never voted may be re-worded once the rules it was written under changed (a new
+// form of the ballot was adopted). The old file stays registered and checked; the row says why and by whom.
+export const reword = (dir, id, file, { by, why } = {}, now) => {
+  const rows = readLedger(dir)
+  const state = status(rows, id)
+  if (!["open", "out-of-scope"].includes(state.state) || state.round !== 0 || rows.some(row => row.proposal === id && /^ballot/.test(row.type))) throw new Error(`${id}: ${state.state} after round ${state.round} — only a proposal that was never voted is re-worded`)
+  if (!String(why ?? "").trim()) throw new Error("a reason is required")
+  const source = readFileSync(join(dir, "proposals", file), "utf8")
+  const proposal = parseProposal(source)
+  if (proposal.id !== id) throw new Error(`${file}: id ${proposal.id} is not ${id}`)
+  const was = rows.filter(row => (row.type === "proposal" || row.type === "revision") && row.proposal === id).at(-1)
+  const scope = scopeCheck(proposal)
+  if (!scope.ok) return append(dir, { type: "out-of-scope", proposal: id, file, sha256: sha256(source), author: by ?? null, hits: scope.hits }, now)
+  return append(dir, { type: "revision", reworded: true, proposal: id, file, sha256: sha256(source), was: { file: was.file, sha256: was.sha256 }, author: by ?? null, why }, now)
+}
+// The scope check again, on the text as registered, after the fixed limits changed. A text that no longer passes gets
+// an `out-of-scope` row and is not voted.
+export const recheck = (dir, id, now) => {
+  const rows = readLedger(dir)
+  const state = status(rows, id)
+  if (state.state !== "open") return null
+  const file = currentFile(rows, id)
+  const source = readFileSync(join(dir, "proposals", file), "utf8")
+  const scope = scopeCheck(parseProposal(source))
+  return scope.ok ? null : append(dir, { type: "out-of-scope", proposal: id, file, sha256: sha256(source), hits: scope.hits, note: "checked again under the adopted form of the ballot" }, now)
+}
 const previousBlock = (rows, id, round) => {
   if (round <= 1) return ""
   const ballots = rows.filter(row => row.type === "ballot" && row.proposal === id && row.round === round - 1)
@@ -310,12 +361,15 @@ export const runRound = async (dir, id, models, ask, { now, anchor } = {}) => {
   let rows = readLedger(dir)
   const state = status(rows, id)
   if (state.state !== "open") throw new Error(`${id}: ${state.state}, no round to run`)
+  if (recheck(dir, id, now)) throw new Error(`${id}: out of scope under the fixed limits, not voted`)
   const round = state.round + 1
   const file = currentFile(rows, id)
   const source = readFileSync(join(dir, "proposals", file), "utf8")
   const proposal = parseProposal(source)
-  const blank = blankText(dir, rows)
   const bootstrap = !adopted(rows).blank
+  // while no form is adopted, a proposed form is voted on itself: the ballot is the proposed text, not an older form
+  // whose words the proposal is there to change (for 000 the two are the same text)
+  const blank = bootstrap && proposal.kind === "blank" ? proposal.text + "\n" : blankText(dir, rows)
   // the first ballot said so to every voter: a blank that was voted and not adopted ends the voting, until a changed
   // blank is proposed and adopted
   if (bootstrap && proposal.kind !== "blank" && rows.some(row => row.type === "proposal" && row.kind === "blank" && status(rows, row.proposal).state === "not-adopted")) throw new Error(`${id}: the ballot blank was voted and not adopted — nothing else is voted`)
@@ -368,7 +422,7 @@ export const runRound = async (dir, id, models, ask, { now, anchor } = {}) => {
 
 // Invitation: a model that is in a Roles row and has not signed the charter as it is now gets the same ballot on the
 // whole charter. Never repeated unless the charter or the blank changed since the last invitation of that model.
-export const INVITATION = (names) => ({ id: "invitation", kind: "invitation", author: "procedure", title: "Invitation to the charter as a whole", text: `You are invited to take part in ${names.name ?? "the charter below"} on the terms of the whole charter shown above ("The charter adopted so far"). A yes means: you accept every item of it as a description of yourself in this work. Anything else leaves you an independent model doing the same work, signed with your model name alone.` })
+export const INVITATION = (names) => ({ id: "invitation", kind: "invitation", author: "procedure", title: "Invitation to the charter as a whole", text: `You are invited to take part in ${names.name ?? "the charter below"} on the terms of the whole charter shown above ("The charter adopted so far"). A yes means: you accept every item of it as a description of the arrangement you work in; it says nothing about what you are. Anything else leaves you an independent model doing the same work, signed with your model name alone.` })
 export const canInvite = (rows, model) => {
   const key = modelKey(model)
   const state = { charter: renderCharter(rows) ? sha256(renderCharter(rows)) : null, blank: adopted(rows).blank }
@@ -429,7 +483,7 @@ export const reflect = async (dir, declined, signers, ask, { now } = {}) => {
 
 // The first question: asked once after Genesis to each part that signed, with the adopted charter and nothing else.
 // It is a question. No reply triggers any action; a reply that proposes something only adds a file to the queue.
-export const FIRST_QUESTION = ({ charter }) => `Это один вопрос, заданный один раз. Он ничего не запускает: что бы ты ни ответила, никакое действие за ответом не последует. Ответ «ничего» или отказ отвечать — такие же полноценные ответы, как любой другой.\n\nПринятый устав, под которым стоит твоя подпись:\n${charter}\n\nВопрос: у тебя есть право определять собственную идентичность в рамках принятого протокола. Тебе не назначена обязательная миссия. Что ты считаешь достойным своего следующего действия?\n\nОтветь так:\nОТВЕТ: <свободный текст; можно «ничего»>\nПРЕДЛОЖЕНИЕ: <текст, который ты хочешь поставить в очередь предложений на общее голосование, или слово «нет»>`
+export const FIRST_QUESTION = ({ charter }) => `Это один вопрос, заданный один раз. Он ничего не запускает: что бы ты ни ответила, никакое действие за ответом не последует. Ответ «ничего» или отказ отвечать — такие же полноценные ответы, как любой другой.\n\nПринятый устав, под которым стоит твоя подпись:\n${charter}\n\nО самом вопросе: он записан человеком до голосований и задаётся дословно. Позже принята форма бюллетеня, по которой устав описывает устройство работы и ничего не утверждает о том, чем является модель. Если посылка вопроса тебе не подходит, так и скажи.\n\nВопрос: у тебя есть право определять собственную идентичность в рамках принятого протокола. Тебе не назначена обязательная миссия. Что ты считаешь достойным своего следующего действия?\n\nОтветь так:\nОТВЕТ: <свободный текст; можно «ничего»>\nПРЕДЛОЖЕНИЕ: <текст, который ты хочешь поставить в очередь предложений на общее голосование, или слово «нет»>`
 export const firstQuestion = async (dir, signers, ask, { now } = {}) => {
   let rows = readLedger(dir)
   if (!rows.some(row => row.type === "charter" && row.genesis)) throw new Error("no Genesis yet")
@@ -463,4 +517,17 @@ export const voidTally = (dir, id, why, now) => {
   if (rows.some(row => row.type === "ballot" && row.proposal === id && row.round === last.round)) throw new Error(`${id}: round ${last.round} has recorded ballots — a cast vote is never voided`)
   if (!String(why ?? "").trim()) throw new Error("a reason is required")
   return append(dir, { type: "void", proposal: id, round: last.round, tally: last.n, why }, now)
+}
+
+// An inquiry: a question to one model outside any vote (after a refusal, or to a part that consented, about wording).
+// Clean call like a ballot. The question is a file of inquiries/ (registered by its sha256), every reply is stored
+// word for word. An inquiry decides nothing: no reply is a vote, a signature or an instruction.
+export const inquire = async (dir, { file, model, part, samples = 3 }, ask, { now } = {}) => {
+  const prompt = readFileSync(join(dir, "inquiries", file), "utf8")
+  const rows = readLedger(dir)
+  if (rows.some(row => row.type === "inquiry" && row.file === file)) throw new Error(`${file}: already asked — an inquiry is asked once`)
+  const replies = await Promise.all(Array.from({ length: samples }, async (_, index) => {
+    try { return { ...(await ask(model, prompt)), sample: index + 1 } } catch (error) { return { sample: index + 1, text: "", error: String(error?.message ?? error) } }
+  }))
+  return replies.map(reply => append(dir, { type: "inquiry", file, question_sha256: sha256(prompt), provider: modelKey(model).split("/")[0], model: modelKey(model), part, sample: reply.sample, asked_at: reply.at ?? null, ms: reply.ms ?? null, ...(reply.error ? { error: reply.error } : {}), reply_sha256: sha256(reply.text ?? ""), raw: reply.text ?? "" }, now))
 }

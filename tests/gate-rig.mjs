@@ -24,7 +24,7 @@ export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 let serial = 0
 
 // classifier: (prompt, signal) → string | Promise<string>; default = light, no rw, sure
-export const ESTER_FIXTURE = { ok: true, named: true, names: { name: "Эстер", attention: "Внимание", response: "Отклик", deep: "Замысел" }, paragraph: "This chat is one mind, Эстер, acting at different depths.", signed: "*", everParts: ["Отклик", "Замысел"], charter: "fixture" }
+export const ESTER_FIXTURE = { ok: true, named: true, names: { name: "Эстер", attention: "Внимание", response: "Отклик", deep: "Замысел" }, paragraph: "This chat is handled by an arrangement called Эстер.", signed: "*", everParts: ["Отклик", "Замысел"], charter: "fixture" }
 export const rig = async ({ ester, mode = "enforce", classifier = () => "d=l rw=0 c=0.95", agentModel, roles = {}, permissions = {},
   dir = mkdtempSync(join(temp, "state-")), sessions = { human: { agent: "auto" } }, history = [], switchAgentFails = false, switchModelFails = false, pausedRoutes = [], models, defaultAgent, catalog, ctxCap, defaultModel = STRONG_DEFAULT, items = {}, noCreds = [], weakRead = false, weakSteps, listDelay = 0, promptFails = false, eventsFail = 0, rigEnv } = {}) => {
   if (weakRead) process.env.GATE_WEAK_READ = "1"; else delete process.env.GATE_WEAK_READ

@@ -94,6 +94,19 @@ if (command === "verify") {
   const rows = await core.firstQuestion(DIR, models().filter(item => core.isSigned(state, item.key)), ask)
   for (const row of rows) out({ model: row.model, part: row.part, raw: row.raw })
   if (has("--commit")) out(`commit ${commit("ester: the first question after Genesis")}`)
+} else if (command === "inquire") {
+  // node ester.mjs inquire <file of inquiries/> --model <route id> --part <part> [--samples 3]: a question outside any vote
+  guard()
+  const rows = await core.inquire(DIR, { file: args[1], model: flag("--model"), part: flag("--part"), samples: Number(flag("--samples") ?? 3) }, ask)
+  for (const row of rows) out(`--- row ${row.n}, sample ${row.sample}${row.error ? ` ERROR ${row.error}` : ""}\n${row.raw}`)
+} else if (command === "reword") {
+  // node ester.mjs reword <id> <file of proposals/> --by <who> --why <reason>: a never-voted proposal, new wording
+  guard()
+  const row = core.reword(DIR, args[1], args[2], { by: flag("--by"), why: flag("--why") })
+  out(`${args[1]}  ${row.type}${row.hits ? `  ${row.hits.join("; ")}` : ""}`)
+} else if (command === "recheck") {
+  guard()
+  for (const id of args.slice(1)) { const row = core.recheck(DIR, id); out(`${id}  ${row ? `out-of-scope: ${row.hits.join("; ")}` : "in scope"}`) }
 } else if (command === "void") {
   // a tally made wrong by a fault of the procedure itself, with no ballot recorded: named, explained, run again
   guard()

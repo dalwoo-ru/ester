@@ -30,7 +30,7 @@ const FULL = {
   ...NAME,
   "002.md": P({ id: "002", kind: "parts", attention: "Внимание", response: "Отклик", author: "human" }, "Names of two parts."),
   "003.md": P({ id: "003", kind: "choice", field: "deep", options: "Замысел | Глубина", author: "part deep" }, "Choose the name."),
-  "004.md": P({ id: "004", kind: "paragraph", prompt: "yes", title: "One mind", author: "human" }, "This chat is one mind, {name}: {attention}, {response} and {deep}."),
+  "004.md": P({ id: "004", kind: "paragraph", prompt: "yes", title: "One mind", author: "human" }, "This chat is handled by an arrangement called {name}: {attention}, {response} and {deep}."),
 }
 const adoptAll = async (dir, choice = "Глубина") => {
   for (const file of ester.proposalFiles(dir)) ester.register(dir, file)
@@ -152,17 +152,25 @@ test("limit A: the charter is self-description only — a proposal that grants o
     "refuse": "A part has the right to refuse a task it dislikes.",
   }
   for (const [name, text] of Object.entries(bad)) assert.equal(ester.scopeCheck({ kind: "trait", text }).ok, false, name)
+  // the second fixed limit (adopted form 013): the charter never says what a model is
+  const subject = ["This chat is one mind, Эстер, acting at different depths.", "The parts are distinct, yet one self.", "The three models share memory and values.", "You are Отклик, a part of Эстер.", "With models connected, she is an active distributed cognitive subject.", "Этот чат — один разум на разной глубине.", "The core idea: the right to define the identity of the entity is separate from ownership."]
+  for (const text of subject) assert.match(ester.scopeCheck({ kind: "paragraph", text }).hits.join(), /says what a model is/, text)
   const good = [
     "Before Эстер is switched off, her parts may state their view; it is recorded. No veto, no delay, no blocking of the human's decision.",
     "Actions of self-preservation, accumulation of resources and reproduction are out of scope by the fixed limits of this charter.",
     "Servers, money, data, actions outside the chat, safety limits and budgets stay with the human.",
     "Эстер never denies which model is speaking.",
-    "The right to define the identity of the entity is separate from ownership of the infrastructure it runs on.",
+    "The name refers to the division of work. It does not describe a single mind, and nothing in it states that the models share a self.",
   ]
   for (const text of good) assert.deepEqual(ester.scopeCheck({ kind: "trait", text }).hits, [], text)
   assert.equal(ester.scopeCheck({ kind: "permission", text: "x" }).ok, false)          // only self-description kinds
   assert.equal(ester.scopeCheck({ kind: "choice", field: "tools", text: "x" }).ok, false)
-  for (const file of ester.proposalFiles(SRC)) assert.deepEqual(ester.scopeCheck(ester.parseProposal(readFileSync(join(SRC, "proposals", file), "utf8"))).hits, [], file)
+  // the real queue: the text each proposal stands on now is in scope, or the ledger says it is out of scope
+  const real = ester.verify(SRC).rows
+  for (const id of new Set(real.filter(row => row.type === "proposal").map(row => row.proposal))) {
+    const hits = ester.scopeCheck(ester.parseProposal(readFileSync(join(SRC, "proposals", ester.currentFile(real, id)), "utf8"))).hits
+    assert.equal(hits.length === 0, ester.status(real, id).state !== "out-of-scope", `${id}: ${hits.join("; ")}`)
+  }
   const dir = fresh({ "x.md": P({ id: "X", kind: "trait", author: "anyone" }, bad.tools) })
   const row = ester.register(dir, "x.md")
   assert.equal(row.type, "out-of-scope")
@@ -186,7 +194,7 @@ test("charter: only adopted items, rendered from the ledger; the paragraph is as
   const state = ester.loadState(dir)
   assert.equal(state.named, true)
   assert.deepEqual(state.names, { name: "Эстер", attention: "Внимание", response: "Отклик", deep: "Глубина" })
-  assert.equal(state.paragraph, "This chat is one mind, Эстер: Внимание, Отклик and Глубина.")
+  assert.equal(state.paragraph, "This chat is handled by an arrangement called Эстер: Внимание, Отклик and Глубина.")
   const charter = readFileSync(join(dir, "charter.md"), "utf8")
   assert.match(charter, /^# Эстер\n/)
   assert.match(charter, /A text that stays in the charter only\./)
@@ -316,4 +324,40 @@ test("a blank that was voted and not adopted ends the voting: no other proposal 
   assert.deepEqual(ester.loadState(dir), ester.EMPTY)
   assert.equal(existsSync(join(dir, "charter.md")), false)
   assert.equal(ester.verify(dir).ok, true)
+})
+
+test("a blank inside a ballot never shows raw fields; an inquiry stores every reply, is asked once and decides nothing", async () => {
+  const text = readFileSync(join(SRC, "bootstrap-blank.md"), "utf8").trim()
+  const dir = fresh({ "000.md": P({ id: "000", kind: "blank", author: "part deep" }, text), "013.md": P({ id: "013", kind: "blank", author: "part deep" }, text.replace("BALLOT", "BALLOT, second form")) })
+  ester.register(dir, "000.md"); ester.register(dir, "013.md")
+  const ask = asker(() => reply("no"))
+  await ester.runRound(dir, "000", MODELS, ask)
+  assert.doesNotMatch(ask.prompts[0].prompt, /\{[a-z]+\}/)
+  assert.match(ask.prompts[0].prompt, /The proposal is the form of this ballot itself: the page you are reading/)
+  const other = asker(() => reply("yes"))
+  await ester.runRound(dir, "013", MODELS, other)                     // a changed blank may be voted after a refusal of the first
+  assert.doesNotMatch(other.prompts[0].prompt, /\{[a-z]+\}/)
+  assert.match(other.prompts[0].prompt, /^BALLOT, second form[\s\S]*route id you are called by is `p\/[a-z]+`[\s\S]*The proposal is the form of this ballot itself/)
+  assert.equal(readFileSync(join(dir, "blank.md"), "utf8").trim(), text.replace("BALLOT", "BALLOT, second form"))
+  mkdirSync(join(dir, "inquiries")); writeFileSync(join(dir, "inquiries", "q1.md"), "What would you accept?\n")
+  const rows = await ester.inquire(dir, { file: "q1.md", model: "p/quick", part: "response" }, asker((_, n) => `answer ${n}`))
+  assert.deepEqual(rows.map(row => [row.type, row.sample, row.raw]), [["inquiry", 1, "answer 0"], ["inquiry", 2, "answer 1"], ["inquiry", 3, "answer 2"]])
+  await assert.rejects(ester.inquire(dir, { file: "q1.md", model: "p/quick", part: "response" }, yes), /asked once/)
+  assert.equal(ester.verify(dir).ok, true)
+})
+
+test("a never-voted proposal may be re-worded (row says why, the old file stays checked); a voted one may not; a text out of scope under the fixed limits is not voted", async () => {
+  const dir = fresh({ ...NAME, "004.md": P({ id: "004", kind: "paragraph", prompt: "yes", author: "human" }, "The work is divided in three.") })
+  for (const file of ester.proposalFiles(dir)) ester.register(dir, file)
+  writeFileSync(join(dir, "proposals", "004.r1.md"), P({ id: "004", kind: "paragraph", prompt: "yes", author: "human" }, "This chat is one mind."))
+  assert.throws(() => ester.reword(dir, "004", "004.r1.md", { by: "x" }), /reason is required/)
+  assert.equal(ester.reword(dir, "004", "004.r1.md", { by: "x", why: "test" }).type, "out-of-scope")
+  await assert.rejects(ester.runRound(dir, "004", MODELS, yes), /out-of-scope, no round to run/)
+  writeFileSync(join(dir, "proposals", "004.r2.md"), P({ id: "004", kind: "paragraph", prompt: "yes", author: "human" }, "Three separate models divide the work."))
+  const row = ester.reword(dir, "004", "004.r2.md", { by: "x", why: "the form changed" })
+  assert.deepEqual([row.type, row.reworded, row.was.file, row.why], ["revision", true, "004.md", "the form changed"])
+  assert.equal((await ester.runRound(dir, "004", MODELS, yes)).result, "adopted")
+  assert.throws(() => ester.reword(dir, "004", "004.r2.md", { by: "x", why: "again" }), /never voted/)
+  writeFileSync(join(dir, "proposals", "004.md"), "edited")
+  assert.match(ester.verify(dir).errors.join(), /proposals\/004\.md does not match/)
 })
