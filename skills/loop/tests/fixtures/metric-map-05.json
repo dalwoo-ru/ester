@@ -1,0 +1,26 @@
+{
+  "locked": [
+    {
+      "text": "- Count strong-model tokens only: input 1, cache write 1.25, cache read 0.1, output and reasoning 5.\n- Compare medians over at least three rounds per configuration.\n- Quality is share of right runs; judged answers use A=100, B=50, C=-50.\n- Profit = score − 0.3 × price; price is percent of strong-alone cost.",
+      "id": "weighted-strong-cost",
+      "min": {
+        "rounds": 3
+      },
+      "equals": {
+        "tokens": "strong"
+      }
+    }
+  ],
+  "picked": [
+    {
+      "text": "median strong units per task, fast set, ≥3 rounds, live tier (no pin), strong tokens only.",
+      "id": "weighted-strong-cost",
+      "min": {
+        "rounds": 3
+      },
+      "equals": {
+        "tokens": "strong"
+      }
+    }
+  ]
+}

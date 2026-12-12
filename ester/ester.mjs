@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+// Ester procedure: the only writer of ledger.jsonl, charter.md, blank.md and biography.md.
+//   node ester.mjs verify                      chain + files; exit 1 on any mismatch
+//   node ester.mjs state                       what is adopted, who signed
+//   node ester.mjs status                      every proposal and where it stands
+//   node ester.mjs propose <file.md> | --all   register a file of proposals/ (scope check first)
+//   node ester.mjs vote <id> [--commit]        one round: 3 models × 3 independent replies
+//   node ester.mjs revise <id> <file.md> --by <author>     the changed text after an `amend` round
+//   node ester.mjs invite <route id>           the whole charter to a model that has not signed it
+//   node ester.mjs reflect <route id>          after a decline: ask the signed parts, file what they propose
+//   node ester.mjs first-question              once after Genesis: one question to each signed part
+// Models: --models <file.json> = [{ key, name, part: attention|response|deep, work }] — the three Roles rows as they are now.
+// Transport: ESTER_BALLOT_JOBS = the folder the ballot plugin of a running OpenCode server watches (`ballot-rig.ts`).
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import * as core from "../plugins/ester-core.mjs"
+
+const DIR = process.env.ESTER_DIR ?? dirname(fileURLToPath(import.meta.url))
+const args = process.argv.slice(2)
+const flag = (name) => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1] ?? true }
+const has = (name) => args.includes(name)
+const out = (value) => console.log(typeof value === "string" ? value : JSON.stringify(value, null, 1))
+
+const models = () => {
+  const file = flag("--models") ?? process.env.ESTER_MODELS
+  if (!file) throw new Error("--models <file.json> is required")
+  const list = JSON.parse(readFileSync(file, "utf8"))
+  for (const part of ["attention", "response", "deep"]) if (list.filter(model => model.part === part).length !== 1) throw new Error(`--models: exactly one model for the part ${part}`)
+  return list
+}
+let seq = 0
+const ask = async (model, prompt) => {
+  const jobs = process.env.ESTER_BALLOT_JOBS
+  if (!jobs) throw new Error("ESTER_BALLOT_JOBS is not set: no way to reach a model")
+  mkdirSync(jobs, { recursive: true })
+  const id = `b${Date.now()}-${process.pid}-${++seq}`
+  writeFileSync(join(jobs, `${id}.job.json`), JSON.stringify({ id, model, prompt, abortMs: 240000 }))
+  const answer = join(jobs, `${id}.resp.json`)
+  const started = Date.now()
+  while (!existsSync(answer)) { if (Date.now() - started > 300000) throw new Error("no reply in 300 s"); await new Promise(done => setTimeout(done, 400)) }
+  const reply = JSON.parse(readFileSync(answer, "utf8"))
+  if (reply.error) throw new Error(reply.error)
+  return reply
+}
+const git = (...argv) => execFileSync("git", ["-C", DIR, ...argv], { encoding: "utf8" }).trim()
+const head = () => { try { return git("rev-parse", "HEAD") } catch { return null } }
+const commit = (message) => { git("add", "--", "."); try { git("commit", "-q", "-m", message, "--", ".") } catch { return null } return head() }
+const guard = () => { const checked = core.verify(DIR); if (!checked.ok) { out({ verify: "FAILED", errors: checked.errors }); process.exit(1) } return checked.rows }
+
+const command = args[0]
+if (command === "verify") {
+  const checked = core.verify(DIR)
+  out(checked.ok ? `ok: ${checked.rows.length} rows, head ${checked.rows.at(-1)?.hash ?? "(empty)"}` : { verify: "FAILED", errors: checked.errors })
+  process.exit(checked.ok ? 0 : 1)
+} else if (command === "state") {
+  const state = core.loadState(DIR)
+  out({ ...state, paragraph: state.paragraph })
+} else if (command === "status") {
+  const rows = guard()
+  const ids = [...new Set(rows.filter(row => row.type === "proposal" || row.type === "out-of-scope").map(row => row.proposal))]
+  for (const id of ids) out(`${id}  ${JSON.stringify(core.status(rows, id))}  ${core.currentFile(rows, id) ?? ""}`)
+} else if (command === "propose") {
+  const rows = guard()
+  const known = new Set(rows.filter(row => ["proposal", "revision", "out-of-scope"].includes(row.type)).map(row => row.file))
+  const files = has("--all") ? core.proposalFiles(DIR).filter(file => !known.has(file)) : [args[1]]
+  for (const file of files) { const row = core.register(DIR, file); out(`${row.proposal}  ${row.type}${row.hits ? "  " + JSON.stringify(row.hits) : ""}`) }
+} else if (command === "revise") {
+  guard()
+  const row = core.revise(DIR, args[1], args[2], flag("--by"))
+  out(`${row.proposal}  ${row.type}${row.hits ? "  " + JSON.stringify(row.hits) : ""}`)
+} else if (command === "vote") {
+  guard()
+  const sha = head()
+  const result = await core.runRound(DIR, args[1], models(), ask, { anchor: sha ? { git: sha, note: "commit of the repository that holds this ledger, before the round" } : undefined })
+  out({ proposal: args[1], round: result.round, result: result.result, choice: result.choice, why: result.why, outcomes: result.outcomes })
+  if (has("--commit")) out(`commit ${commit(`ester: proposal ${args[1]}, round ${result.round}: ${result.result}`)}`)
+} else if (command === "invite") {
+  guard()
+  const model = models().find(item => core.modelKey(item.key) === core.modelKey(args[1]))
+  if (!model) throw new Error("the model is in none of the three Roles rows")
+  const row = await core.invite(DIR, model, ask)
+  out({ model: row.model, outcome: row.outcome, reasons: row.reasons })
+  if (has("--commit")) out(`commit ${commit(`ester: invitation of ${row.model}: ${row.outcome}`)}`)
+} else if (command === "reflect") {
+  guard()
+  const state = core.loadState(DIR)
+  const signers = models().filter(item => core.isSigned(state, item.key))
+  out({ filed: await core.reflect(DIR, args[1], signers, ask) })
+} else if (command === "first-question") {
+  guard()
+  const state = core.loadState(DIR)
+  const rows = await core.firstQuestion(DIR, models().filter(item => core.isSigned(state, item.key)), ask)
+  for (const row of rows) out({ model: row.model, part: row.part, raw: row.raw })
+  if (has("--commit")) out(`commit ${commit("ester: the first question after Genesis")}`)
+} else if (command === "void") {
+  // a tally made wrong by a fault of the procedure itself, with no ballot recorded: named, explained, run again
+  guard()
+  const row = core.voidTally(DIR, args[1], flag("--why"))
+  out(`row ${row.n} void ${row.proposal} round ${row.round}`)
+} else if (command === "note") {
+  // a row the procedure writes about its own run (mirror, timestamp proof, push): type and a JSON object
+  guard()
+  const row = core.append(DIR, { type: args[1], ...JSON.parse(args[2] ?? "{}") })
+  out(`row ${row.n} ${row.type} ${row.hash}`)
+} else {
+  out(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 14).join("\n"))
+  process.exit(command ? 1 : 0)
+}

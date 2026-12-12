@@ -1,0 +1,6 @@
+# Cycle 5
+## 1 PROBLEM
+- [x] one problem: metric, value now (source), target, guards, why now
+  Metric: median strong units per task, fast set, ≥3 rounds, live tier (no pin), strong tokens only.
+## 2 HYPOTHESES
+  Picks (one change per variant, each = copy of harness/ @ HEAD + 1 change): P1 = cand 5 narrowed → `n-2turn`: no intermediate orchestrator turn (ack + report-file read) when worker report carries green content check; evidence: 3-turn runs cost 9.1k/11.4k vs 6.1–7.2k for warm 2-turn runs; the one 2-turn outlier 11.7k (refuse-roundsum r1) is a cold cache write 6.1k tok → belongs to P2. P2 = cand 2 → `n-cachew`: find what the ~1.8–1.9k cache_write tokens per warm run are (34 % of units; 6.1k on cold run = 65 %) and make them cache_read: stable prefix, volatile parts last; first step = diagnosis of per-step cache accounting, variant only if a movable part exists. P3 = cand 1 → `n-kwlen`: reply size chosen by plugin from keywords in human msg, default short (human asked for it); goal = feature at zero cost: fast strong units not above base. Not picked: 3 (after P2 shows prefix structure), 4 (turn 1 already 0 reasoning), 6/7/9 (small or unclear), 8 (quality on Luna; re-check on Terra baseline first). Order: Terra baseline (4 configs, 3 rounds) before any variant.
