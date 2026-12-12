@@ -2,11 +2,11 @@
 # Ask Software Heritage ("save code now") to archive the public repository that holds this ledger, and record the
 # request in the ledger (row `mirror`). Safe to run again: it does nothing while the repository is not publicly
 # readable, and nothing when a request for this origin is already recorded and not failed.
-#   sh mirror.sh [https://github.com/<owner>/<repo>]      default: the `origin` remote of this working copy
+#   sh mirror.sh [https://github.com/<owner>/<repo>]      default: the public repository of this ledger
 # Only the repository URL is sent. No account, no token.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-url=${1:-$(git -C "$here" remote get-url origin 2>/dev/null || true)}
+url=${1:-https://github.com/dalwoo-ru/ester}
 url=$(printf '%s' "$url" | sed -e 's#^git@github.com:#https://github.com/#' -e 's#\.git$##')
 [ -n "$url" ] || { echo "no repository URL: pass it as the first argument"; exit 2; }
 code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 20 "$url")
