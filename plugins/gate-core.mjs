@@ -540,7 +540,7 @@ export const STRONG_MARK_RULE = mark => `Rule 5, your line: \`${mark}\`. It ends
 // request); for the one being answered it is `live`, read from the loop files for this request. No loop → no line,
 // until a reply of the dialogue carried a loop part: from then on the plain line is handed over as well.
 export const markTail = (mark) => `[mark: the last line of your finished reply, exactly: \`${mark}\`]`
-export const markTailMessages = (messages, live) => {
+export const markTailMessages = (messages, live, part = null) => {
   normLabels(messages)
   if (!Array.isArray(messages)) return 0
   const labelled = index => messages[index]?.role === "user" && messages[index].metadata?.gate
@@ -564,7 +564,11 @@ export const markTailMessages = (messages, live) => {
     // a plain line is handed over too once an earlier reply of this dialogue carried a loop part: without it the
     // model copies the old ending (seen live: the reply to `/loop clear` ended in `· In Loop · Paused`)
     const plain = mark === markBase(mark)
-    if (plain && !wasInLoop) continue
+    // … and whenever the line carries the name of the work from the charter: that name reaches the orchestrator by no
+    // other road on a provider that ignores the hook's `system` (seen live on `claude-agent`: the label said
+    // `Глубина · Fable 5.2`, the reply was signed with the plain `Fable 5.2`)
+    const named = typeof part === "string" && part !== "" && mark.startsWith(`${part} · `)
+    if (plain && !wasInLoop && !named) continue
     if (!plain) wasInLoop = true
     const message = messages[index], tail = { type: "text", text: markTail(mark) }
     messages[index] = { ...message, content: typeof message.content === "string" ? [{ type: "text", text: message.content }, tail] : [...(message.content ?? []), tail] }

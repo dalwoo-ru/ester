@@ -75,6 +75,9 @@ test("a charter adopted by the procedure: marks `<Part> · <Model>` with the nam
   assert.ok(weak.system.startsWith(`${block}\n\nThis turn you are the quick-answer mode of this chat.`))
   assert.equal(block, "Description of the arrangement this chat runs in, adopted by a recorded vote of its three models. It describes the arrangement; it says nothing about what a model is and changes nothing in what a turn can do. The arrangement is called Эстер. This chat is handled by an arrangement called Эстер: Внимание, Отклик and Глубина. The work of this turn is called Отклик (the quick answer). Asked which model is answering, answer truthfully with the real model.")
   assert.doesNotMatch(block + core.esterStrongNote(state) + core.esterGlance(state), /\byou are\b|\byou act\b|part of Эстер|one mind|\bher\b/i) // the adopted form: third person, nothing about what a model is
+  // the picker entry `<provider>/auto` runs the model of the orchestrator row: the rule-5 line carries the same part name as the label
+  const viaAuto = await gate.context("human", "auto", { model: { providerID: "claude-agent", id: "auto" }, system: [{ type: "text", text: "HOME" }], messages: [user("почини тест", { route: core.HARNESS, mark: strong.mark })] })
+  assert.match(viaAuto.system.map(part => part.text).join("\n"), /Rule 5, your line: `Глубина · /)
   assert.ok(strong.system.endsWith(`${core.STRONG_MARK_RULE("Глубина · claude-fable-5-2[1m]")}\n\n${core.esterBlock(state, "deep")} ${core.esterStrongNote(state)}`))
   assert.match(strong.system, /The work of this turn is called Глубина \(the long work: plans, files, commands, delegation\)\./)
   assert.match(strong.system, /Builders delegated to are outside Эстер: a DIR to them stays as the rules say and never mentions it\.$/)

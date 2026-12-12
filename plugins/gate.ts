@@ -679,12 +679,17 @@ export default Plugin.define({
           // system part per answering model → the cached prefix is the same on every strong turn.
           if (cfg.mode === "enforce" && Array.isArray(event.system) && event.model?.id) {
             const strongKey = `${event.model.providerID}/${event.model.id}`, strongName = await nameOf(strongKey)
-            const deep = partOf("deep", strongKey, strongName)
+            // the picker entry `<provider>/auto` is not a model: it runs the model of the orchestrator row, and consent
+            // is bound to that model (seen live: the label said `Глубина · Fable 5.2`, the rule-5 line plain `Fable 5.2`)
+            const signKey = isAuto(strongKey) ? (await homeKey()) ?? strongKey : strongKey
+            const deep = partOf("deep", signKey, isAuto(strongKey) ? await nameOf(signKey) : strongName)
+            // a named charter and a strong model that is not on it: said once per model in the decision log
+            if (!deep && esterState().named && !esterSeen.has(`unsigned ${strongKey}`)) { esterSeen.add(`unsigned ${strongKey}`); ledger({ at: "ester-unsigned", role: "deep", model: strongKey, asked: signKey, name: strongName, signed: Object.keys(esterState().signed ?? {}) }) }
             const line = core.markLine("deep", strongName, "", deep)
             event.system.push({ type: "text", text: core.STRONG_MARK_RULE(line) + (deep ? `\n\n${core.esterBlock(esterState(), "deep")} ${core.esterStrongNote(esterState())}` : "") })
             // in a loop the line also says where the loop stands NOW: handed over at the end of the human message
             const dir = last.get(event.sessionID)?.dir ?? (await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined))?.location?.directory
-            core.markTailMessages(event.messages, line + loopSuffixOf(event.sessionID, dir))
+            core.markTailMessages(event.messages, line + loopSuffixOf(event.sessionID, dir), deep)
           }
           return
         }

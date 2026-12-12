@@ -105,6 +105,11 @@ test("mark line, pure part: stage = first open line of the earliest unfinished c
   const plain = [user("a", { route: core.HARNESS, mark: O })]
   assert.equal(core.markTailMessages(plain, O), 0)
   assert.equal(plain[0].content.length, 1)
+  // with the name of the work from the charter the plain line is handed over as well (the only road on `claude-agent`)
+  const named = [user("a", { route: core.HARNESS, mark: O }), reply(`готово\n\n${O}`), user("b", { route: core.HARNESS, mark: O })]
+  assert.equal(core.markTailMessages(named, O, "Замысел"), 2)
+  assert.deepEqual(tailOf(named[2]), [core.markTail(O)])
+  assert.equal(core.markTailMessages([user("a", { route: core.HARNESS, mark: "Fable 5.2" })], "Fable 5.2", "Замысел"), 0)
   for (const rule of [core.AUTO_AGENT_RULE, core.AUTO_AGENT_RULE_READ, core.STRONG_MARK_RULE(O), core.WEAK_TAIL(E), core.WEAK_TAIL(E, { read: true }), core.WEAK_PROMPT, core.WEAK_PROMPT_READ]) assert.doesNotMatch(rule, /STATUS:/) // the status line is gone: the mark is the only fixed last line
   assert.match(core.AUTO_AGENT_RULE, /as the very last line, nothing after it;[^\n]*`… · In Loop · C<cycle> · Stage <n>: <name>` or `… · In Loop · Paused`[^\n]*copy it/)
 })
@@ -128,7 +133,7 @@ test("mark line, plugin: plain / In Loop · C<cycle> · Stage / In Loop · Pause
     assert.equal(hard.metadata.gate.mark, O + suffix, kind)
     const history = () => [user("что такое mutex?", light.metadata.gate), reply(`замок\n\n${E + suffix}`), user("почини тест", hard.metadata.gate)]
     const strong = await gate.context("human", "auto", { model: strongModel, messages: history() })
-    assert.deepEqual(tailOf(strong.messages[2]), suffix ? [core.markTail(O + suffix)] : [], kind)
+    assert.deepEqual(tailOf(strong.messages[2]), [core.markTail(O + suffix)], kind) // no loop: the line with the name of the work is handed over all the same
     assert.ok(strong.system.at(-1).text.startsWith(core.STRONG_MARK_RULE(O)), kind) // the system part stays one constant per model
     assert.deepEqual(tailOf(strong.messages[0]), [], kind)                    // a weak message gets no orchestrator line
     if (kind === "stage") { // the state changes inside the turn (the orchestrator paused the loop): the next request hands over the new line
@@ -166,9 +171,9 @@ test("loop part of the mark is session-scoped: only the session that directs the
   const asked = await gate.send("other", "что с лупом?")
   assert.equal(asked.metadata.gate.mark, O)
   assert.deepEqual(asked.metadata.gate.director, { id: "human" })
-  assert.deepEqual(await liveTail("other", asked), [])
+  assert.deepEqual(await liveTail("other", asked), [core.markTail(O)]) // no loop part; the name of the work rides here
   const told = await gate.context("other", "auto", { model: strongModel, messages: [user("что с лупом?", asked.metadata.gate)] })
-  assert.match(told.messages[0].content.at(-1).text, /^\[loop: [^\n]*directed from another session \(human\), not from this one[^\n]*say which session directs/)
+  assert.match(told.messages[0].content.find(part => /^\[loop: /.test(part.text ?? ""))?.text ?? "", /^\[loop: [^\n]*directed from another session \(human\), not from this one[^\n]*say which session directs/)
   assert.equal((await gate.send("other", "почини тест")).metadata.gate.director, undefined) // not about the loop: no line
   assert.equal((await gate.send("human", "что с лупом?")).metadata.gate.director, undefined) // the director itself: no line
   // 3. pause
@@ -185,7 +190,7 @@ test("loop part of the mark is session-scoped: only the session that directs the
   assert.equal(await markOf("human", "привет"), `${E} · In Loop · Paused`)
   const cleared = await gate.send("human", "/loop clear")
   assert.equal(cleared.metadata.gate.mark, O)
-  assert.deepEqual(await liveTail("human", cleared), [])
+  assert.deepEqual(await liveTail("human", cleared), [core.markTail(O)]) // the plain line, with the name of the work
   // … but with the earlier replies of the dialogue in view (they end in a loop part) the plain line is handed over, or the model copies the old ending
   const dialogue = [user("/loop pause", { route: core.HARNESS, mark: `${O} · In Loop · C3 · Stage 4: Run` }), reply(`пауза\n\n${O} · In Loop · Paused`), user("/loop clear", cleared.metadata.gate)]
   const after = await gate.context("human", "auto", { model: strongModel, messages: dialogue })
