@@ -12,7 +12,8 @@ url=$(printf '%s' "$url" | sed -e 's#^git@github.com:#https://github.com/#' -e '
 code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 20 "$url")
 if [ "$code" != 200 ]; then echo "not public yet: anonymous GET $url → HTTP $code. Nothing sent."; exit 3; fi
 api="https://archive.softwareheritage.org/api/1/origin/save/git/url/$url/"
-if grep -q '"type":"mirror"' "$here/ledger.jsonl" 2>/dev/null; then
+# MIRROR_AGAIN=1: a new save request after new commits were pushed (the archive visits the repository once per request)
+if [ "${MIRROR_AGAIN:-0}" != 1 ] && grep -q '"type":"mirror"' "$here/ledger.jsonl" 2>/dev/null; then
   status=$(curl -s --max-time 30 -H 'Accept: application/json' "$api" | python3 -c 'import json,sys
 try: rows = json.load(sys.stdin)
 except Exception: rows = []
