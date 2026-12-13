@@ -224,7 +224,7 @@ test("real prompt metadata selects tagged text and passes attachment-only input 
     const context = { sessionID: "human", agent: "orchestrate", system: [], messages: [...history], tools: { bash: {}, subagent: {}, run: {} } }
     await events.get("context")(context)
     assert.deepEqual(Object.keys(context.tools), ["subagent"], "run is gone from the orchestrator tool list")
-    await before("orchestrate", "subagent", { prompt: "check", agent: "custom" }, "human")
+    await before("orchestrate", "subagent", { prompt: "check", agent: "builder" }, "human")
     run.reply = () => final("ok")
     const input = { prompt: "check", agent: "builder" }
     await subagent(input)
@@ -979,9 +979,9 @@ test("subagent: blocking builder call creates a child, injects the task, returns
   await assert.rejects(subagent({ prompt: " " }), /prompt required/)
   await assert.rejects(subagent({ prompt: "x", agent: "builder" }, { sessionID: "child", agent: "builder" }), /closed for this role/, "builder may not delegate")
   {
-    // First-call choice is unconstrained: triage decides which agent to delegate to.
-    await before("orchestrate", "subagent", { agent: "custom", prompt: "x" }, "human")
-    await before("orchestrate", "subagent", { agent: "general", prompt: "x" }, "human")
+    // Preserve the deployed builder-only boundary on first calls too.
+    await assert.rejects(before("orchestrate", "subagent", { agent: "custom", prompt: "x" }, "human"), /orchestrator delegates only to builder/)
+    await assert.rejects(before("orchestrate", "subagent", { agent: "general", prompt: "x" }, "human"), /orchestrator delegates only to builder/)
     await before("orchestrate", "subagent", { agent: "builder", prompt: "x" }, "human")
     run.reply = () => [{ type: "assistant", error: { message: "quota" }, content: [] }]
     await assert.rejects(subagent({ prompt: "x" }), /child failed: quota/)
@@ -1014,8 +1014,9 @@ test("subagent: blocking builder call creates a child, injects the task, returns
     assert.deepEqual({ sessionID: progress[0].sessionID, status: progress[0].status }, { sessionID: child.id, status: "running" })
     assert.ok(progress[0].prompts < run.prompts.length, "child sessionID is published before the child is prompted")
 
-    // After the report: any agent passes, still blocking, each in its own child.
-    for (const agent of ["builder", "general"]) {
+    // After the report: the builder-only boundary remains in force.
+    await assert.rejects(before("orchestrate", "subagent", { agent: "general", prompt: "x" }, "human"), /orchestrator delegates only to builder/)
+    for (const agent of ["builder"]) {
       run.reply = () => final(`report of ${agent}`)
       await before("orchestrate", "subagent", { agent, prompt: "x" }, "human")
       const later = await subagent({ agent, prompt: "x" })
@@ -1059,18 +1060,19 @@ test("subagent: blocking builder call creates a child, injects the task, returns
   assert.equal(run.prompts.at(-1).text, "plain")
 })
 
-test("subagent: other agents remain available after a new human prompt; child continuation works", async () => {
+test("subagent: orchestrator delegates only to builder, including continuations", async () => {
   await ranRun()
   const builder = run.created.at(-1)
   run.reply = () => final("reviewed")
-  const review = await subagent({ agent: "custom", prompt: "x" })
+  await assert.rejects(subagent({ agent: "custom", prompt: "x" }), /orchestrator delegates only to builder/)
+  const review = await subagent({ agent: "custom", prompt: "x" }, { sessionID: "human", agent: "general" })
   await events.get("prompt")({ sessionID: "human", prompt: { text: "next", files: [] }, metadata: {} })
-  await before("orchestrate", "subagent", { agent: "custom", prompt: "x" }, "human")
-  await subagent({ agent: "custom", prompt: "x" })
-  await subagent({ sessionID: review.metadata.sessionID, prompt: "x" })
+  await assert.rejects(before("orchestrate", "subagent", { agent: "custom", prompt: "x" }, "human"), /orchestrator delegates only to builder/)
+  await assert.rejects(subagent({ agent: "custom", prompt: "x" }), /orchestrator delegates only to builder/)
+  await assert.rejects(subagent({ sessionID: review.metadata.sessionID, prompt: "x" }), /orchestrator delegates only to builder/)
   run.reply = () => final("again")
   await subagent({ sessionID: builder.id, prompt: "more" })
-  await before("orchestrate", "subagent", { agent: "custom", prompt: "x" }, "human")
+  await before("orchestrate", "subagent", { agent: "builder", prompt: "x" }, "human")
 })
 
 test("subagent: calls of one step run concurrently, abort interrupts only its own child", async () => {
@@ -1080,7 +1082,7 @@ test("subagent: calls of one step run concurrently, abort interrupts only its ow
   run.hold = new Promise(resolve => { run.release = resolve })
   run.reply = () => final("parallel")
   const before = run.created.length
-  const calls = ["custom", "general", "builder"].map(agent => subagent({ agent, prompt: "x" }))
+  const calls = ["builder", "builder", "builder"].map(agent => subagent({ agent, prompt: "x" }))
   await tick(() => run.waiting.length === 3)
   const children = run.created.slice(before).map(child => child.id)
   assert.deepEqual(run.waiting, children, "all three children are waited on at once: no global lock")
@@ -1092,8 +1094,8 @@ test("subagent: calls of one step run concurrently, abort interrupts only its ow
   run.interrupted.length = 0
   run.hold = new Promise(resolve => { run.release = resolve })
   const controller = new AbortController()
-  const stopped = subagent({ agent: "custom", prompt: "x" }, { sessionID: "human", agent: "orchestrate", signal: controller.signal })
-  const kept = subagent({ agent: "general", prompt: "x" })
+  const stopped = subagent({ agent: "builder", prompt: "x" }, { sessionID: "human", agent: "orchestrate", signal: controller.signal })
+  const kept = subagent({ agent: "builder", prompt: "x" })
   await tick(() => run.waiting.length === 2)
   const [first] = run.created.slice(-2)
   controller.abort()
@@ -1144,8 +1146,8 @@ test("subagent input fill: orchestrator sends prompt only, hook writes agent + d
   // Explicit values are kept.
   const explicit = { prompt: "x", agent: "builder", description: "Mine" }
   assert.deepEqual(await before("orchestrate", "subagent", explicit, "human"), explicit)
-  assert.deepEqual(await before("orchestrate", "subagent", { prompt: "x", agent: "custom" }, "human"),
-    { prompt: "x", agent: "custom", description: "Night schedule is" }, "only the missing field is filled")
+  await assert.rejects(before("orchestrate", "subagent", { prompt: "x", agent: "custom" }, "human"),
+    /orchestrator delegates only to builder/)
   assert.deepEqual(await before("orchestrate", "subagent", { prompt: "x", description: "Mine" }, "human"),
     { prompt: "x", description: "Mine", agent: "builder" })
   // Continuation: no agent, "Round 2" unless a description is given.

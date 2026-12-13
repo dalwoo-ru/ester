@@ -476,12 +476,12 @@ let builderRoutes: string[] = TABLE_ROUTES
 // Slots are model holders only: a call naming one runs `builder` (LEGACY_BUILDER).
 const BUILDER_SLOT = /^builder-(\d+)$/
 // Model holders of the Roles page: rows that only carry a model choice, never run as agents.
-const HOLDER_AGENTS = new Set(["gate-classifier", "orchestrator-model", "orchestrator", "gatekeeper"]) // c25: + the Roles rows `orchestrator` (model behind `auto`) and `gatekeeper`
+const HOLDER_AGENTS = new Set(["gate-classifier", "orchestrator-model", "orchestrator", "gatekeeper", "attention", "response", "depth"]) // rolesnames: Ester rows + old ids (read-compat)
 const DENY_HOLDER = (agent: string) => `subagent: ${agent} is a settings row (model holder), not an agent; use builder`
 // The host appends "- <agent>: <description>" for every subagent to the tool description (and may list agents in
 // system text). Slots and holders are not callable roles → their entries never reach a model. No such entry =
 // text returned as is (same bytes).
-const HIDDEN_AGENT_ENTRY = /^- (?:builder-\d+|gate-classifier|orchestrator-model|orchestrator|gatekeeper):[^\n]*(?:\n(?!- |\n)[^\n]*)*(?:\n|$)/gm
+const HIDDEN_AGENT_ENTRY = /^- (?:builder-\d+|gate-classifier|orchestrator-model|orchestrator|gatekeeper|attention|response|depth):[^\n]*(?:\n(?!- |\n)[^\n]*)*(?:\n|$)/gm
 const stripHiddenAgents = (text: string) => {
   const lean = text.replace(HIDDEN_AGENT_ENTRY, "")
   // A removed last entry leaves the previous line's newline behind.
@@ -1265,19 +1265,21 @@ export default Plugin.define({
     type SubagentInput = { prompt?: unknown; agent?: unknown; description?: unknown; sessionID?: unknown }
     // Deny rules + target. Pure: called from `execute.before` and from the executor.
     //   continue   sessionID = child of the caller
-    //   orchestrator without `agent` → builder; other agents: no first-call gate
+    //   orchestrator → builder only, including continuation of existing children
     const planSubagent = async (parent: SessionID, caller: string | undefined, input: SubagentInput) => {
       const orchestrator = isOrchestratorAgent(caller)
       if (typeof input.sessionID === "string" && input.sessionID) {
         const child = await ctx.session.get({ sessionID: input.sessionID as SessionID }).catch(() => undefined)
         if (child?.parentID !== parent) throw new Error(`subagent: ${input.sessionID} is not a child session of this one`)
         const builder = isBuilderAgent(child.agent)
+        if (orchestrator && !builder) throw new Error("subagent: orchestrator delegates only to builder")
         return { orchestrator, builder, continued: input.sessionID as SessionID }
       }
       const explicit = typeof input.agent === "string" && input.agent ? input.agent : undefined
       if (explicit && HOLDER_AGENTS.has(explicit)) throw new Error(DENY_HOLDER(explicit))
       if (!explicit && !orchestrator) return { orchestrator, builder: false }
       const agent = explicit && LEGACY_BUILDER.test(explicit) ? BUILDER_AGENT : explicit ?? BUILDER_AGENT
+      if (orchestrator && agent !== BUILDER_AGENT) throw new Error("subagent: orchestrator delegates only to builder")
       return { orchestrator, builder: isBuilderAgent(agent), agent }
     }
     type SubagentPlan = Awaited<ReturnType<typeof planSubagent>>
