@@ -4,7 +4,10 @@
 //   node ester.mjs state                       what is adopted, who signed
 //   node ester.mjs status                      every proposal and where it stands
 //   node ester.mjs propose <file.md> | --all   register a file of proposals/ (scope check first)
-//   node ester.mjs vote <id> [--commit]        one round: 3 models × 3 independent replies
+//   node ester.mjs round <id> --models <file.json> [--commit] [--deploy-live] [--publish] [--until <ISO>] [--caller-dir <dir>]
+//     one command for a whole item: probe the 3 rows (wait-loop w/ backoff on pause/limit, never substitute),
+//     ballots parallel (3 models × 3, re-ask only unstable), amend auto-revised in-run up to 3 rounds,
+//     ledger rows flushed in one write; --deploy-live/--publish only act when adopted
 //   node ester.mjs revise <id> <file.md> --by <author>     the changed text after an `amend` round
 //   node ester.mjs confirm|withhold <id> --by <person> --text "…"   the person's word on a mechanics ballot that passed
 //   node ester.mjs invite <route id>           the whole charter to a model that has not signed it
@@ -12,8 +15,11 @@
 //   node ester.mjs first-question              once after Genesis: one question to each signed part
 // Models: --models <file.json> = [{ key, name, part: attention|response|deep, work }] — the three Roles rows as they are now.
 // Transport: ESTER_BALLOT_JOBS = the folder the ballot plugin of a running OpenCode server watches (`ballot-rig.ts`).
-import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { execFileSync, execFile } from "node:child_process"
+import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, appendFileSync, unlinkSync } from "node:fs"
+import { promisify } from "node:util"
+import { homedir } from "node:os"
+const runApi = promisify(execFile)
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as core from "../plugins/ester-core.mjs"
@@ -120,6 +126,111 @@ if (command === "verify") {
   guard()
   const row = core.confirm(DIR, args[1], { by: flag("--by"), text: flag("--text"), withhold: command === "withhold" })
   out(`${args[1]}  ${row.type}${row.outcome ? ` ${row.outcome}` : ""}  row ${row.n}`)
+} else if (command === "round") {
+  // One command for a whole item. Transport: the live server's sessionless generate/text (no agent, no session,
+  // no tools, no history, no role text — the same call the ballot plugin makes), reached through the `opencode`
+  // CLI from a neutral caller dir (a project checkout may disable ballot models). No second server, no file copies.
+  guard()
+  const id = args[1]
+  if (!id) throw new Error("round <id> is required")
+  const list = models()
+  const callerDir = flag("--caller-dir") ?? process.env.ESTER_CALLER_DIR
+  if (!callerDir) throw new Error("--caller-dir <dir> (or ESTER_CALLER_DIR) is required: the directory the opencode CLI is called from decides which models resolve")
+  mkdirSync(callerDir, { recursive: true })
+  const mskNow = () => Date.now() + 3 * 3600 * 1000
+  const defaultUntil = () => { const w = new Date(mskNow()); let dl = Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate(), 20, 40); if (dl <= Date.now()) dl += 86400000; return new Date(dl).toISOString() } // 23:40 MSK
+  const until = new Date(flag("--until") ?? defaultUntil()).getTime()
+  if (Number.isNaN(until)) throw new Error("--until is not a date")
+  const api = async (model, prompt) => {
+    const cut = String(model).indexOf("/")
+    const payload = JSON.stringify({ prompt, model: { providerID: String(model).slice(0, cut), id: String(model).slice(cut + 1) } })
+    const started = Date.now()
+    let stdout = "", stderr = ""
+    try { ({ stdout, stderr } = await runApi("opencode", ["api", "post", "/api/experimental/generate/text", "--data", payload], { cwd: callerDir, timeout: 300000, maxBuffer: 64 * 1024 * 1024 })) }
+    catch (error) { stdout = String(error.stdout ?? ""); stderr = String(error.stderr ?? error.message ?? error); const e = classify(stdout, stderr); e.message = `call did not come back: ${e.message}`; throw e }
+    const m = `${stdout}\n${stderr}`.match(/\{[\s\S]*\}/)
+    let body = null
+    try { body = JSON.parse(m ? m[0] : "") } catch { /* handled below */ }
+    if (!body || typeof body?.data?.text !== "string") throw Object.assign(new Error(`unreadable generate response: ${`${stdout}\n${stderr}`.slice(0, 300)}`), { retryable: true })
+    return { text: body.data.text, at: new Date(started).toISOString(), ms: Date.now() - started }
+  }
+  const classify = (stdout, stderr) => {
+    const msg = `${stdout}\n${stderr}`.replace(/\s+/g, " ").trim().slice(0, 500)
+    const tag = /"_tag":"([A-Za-z]+)"/.exec(msg)?.[1] ?? ""
+    if (/ModelNotFound|Unauthorized|activate|ProviderNotFound|UnsupportedModel|"status":4/i.test(msg + tag)) return Object.assign(new Error(msg), { retryable: false, tag })
+    return Object.assign(new Error(msg), { retryable: true, tag })
+  }
+  const ask = async (model, prompt) => api(core.ballotKey(model), prompt) // reasoning on: the row variant is dropped
+  // reachability probe: one tiny call per row; pause/limit → wait with backoff (no model turns while waiting)
+  const waits = [30, 60, 120, 300]
+  let attempt = 0, probeCalls = 0
+  for (;;) {
+    const results = await Promise.all(list.map(async (model) => { probeCalls++; try { await ask(model.key, "Reply with one word: ok"); return { model, ok: true } } catch (error) { return { model, ok: false, error } } }))
+    const fatal = results.filter(result => !result.ok && !result.error.retryable)
+    if (fatal.length) throw new Error(`STOP, no substitute: unreachable rows: ${fatal.map(result => `${core.modelKey(result.model.key)}: ${result.error.message}`).join("; ")}`)
+    const waiting = results.filter(result => !result.ok)
+    if (!waiting.length) break
+    const seconds = waits[Math.min(attempt++, waits.length - 1)]
+    if (Date.now() + seconds * 1000 > until) throw new Error(`STOP, no substitute: rows still paused/limited past the deadline: ${waiting.map(result => core.modelKey(result.model.key)).join(", ")}`)
+    console.error(`probe: ${waiting.map(result => `${core.modelKey(result.model.key)} (${result.error.message.slice(0, 120)})`).join("; ")} — waiting ${seconds}s, no model turns`)
+    await new Promise(done => setTimeout(done, seconds * 1000))
+  }
+  const t0 = Date.now()
+  let calls = 0
+  const counting = async (model, prompt) => { calls++; return ask(model, prompt) }
+  let voids = 0, outcome = null
+  core.beginBatch(DIR)
+  try {
+    for (;;) {
+      const state = core.status(core.readLedger(DIR), id)
+      if (state.state !== "open") { outcome = state; break }
+      if (state.round >= 3) throw new Error(`${id}: round limit reached without adoption`)
+      const sha = head()
+      const result = await core.runRound(DIR, id, list, counting, { anchor: sha ? { git: sha, note: "commit of the repository that holds this ledger, before the round" } : undefined })
+      if (result.result === "void") { if (++voids > 3) throw new Error(`${id}: 3 void rounds in a row, stopping`); console.error(`round ${result.round} void (${result.why}), running it again`); continue }
+      if (result.result === "amend") {
+        const pick = core.pickAmendText(core.readLedger(DIR), id, result.round)
+        const file = core.currentFile(core.readLedger(DIR), id)
+        const source = readFileSync(join(DIR, "proposals", file), "utf8")
+        const next = `${id}.auto-r${result.round + 1}.md`
+        writeFileSync(join(DIR, "proposals", next), `${source.slice(0, source.indexOf("\n---\n"))}\n---\n${pick.text.trim()}\n`)
+        core.revise(DIR, id, next, `procedure (auto amend of ${pick.model} sample ${pick.sample}, round ${result.round})`)
+        console.error(`amend: revised from ${pick.model}, running round ${result.round + 1}`)
+        continue
+      }
+      if (result.result === "split") throw new Error(`${id}: the models chose differently, a human breaks this tie`)
+      outcome = result
+      break
+    }
+  } finally {
+    console.error(`flushed ${core.endBatch(DIR)} ledger rows`)
+  }
+  const wallMs = Date.now() - t0
+  out({ proposal: id, result: outcome.result ?? outcome.state, round: outcome.round, outcomes: outcome.outcomes, rounds: core.status(core.readLedger(DIR), id), calls: { probe: probeCalls, ballot: calls }, wallMs })
+  const adopted = outcome.result === "adopted" || outcome.state === "adopted"
+  if (adopted && has("--deploy-live")) {
+    const live = join(homedir(), ".config", "opencode", "ester")
+    if (!existsSync(live)) throw new Error(`--deploy-live: no live dir ${live}`)
+    const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "")
+    const backup = join(DIR, "..", "backups", `pre-ontology-${stamp}`)
+    mkdirSync(backup, { recursive: true })
+    for (const name of ["ledger.jsonl", "charter.md", "blank.md", "biography.md"]) if (existsSync(join(live, name))) cpSync(join(live, name), join(backup, name))
+    writeFileSync(join(backup, "rollback.sh"), `#!/bin/sh\n# rollback this deploy: restore the live ester dir\nset -eu\nfor f in ledger.jsonl charter.md blank.md biography.md; do [ -f "$PWD/$f" ] && cp "$PWD/$f" ${JSON.stringify(live)}/$f; done\necho restored\n`)
+    for (const name of ["ledger.jsonl", "charter.md", "blank.md"]) { cpSync(join(DIR, name), join(live, name)); execFileSync("cmp", ["-s", join(DIR, name), join(live, name)]) }
+    if (existsSync(join(DIR, "biography.md"))) { cpSync(join(DIR, "biography.md"), join(live, "biography.md")); execFileSync("cmp", ["-s", join(DIR, "biography.md"), join(live, "biography.md")]) }
+    else if (existsSync(join(live, "biography.md"))) unlinkSync(join(live, "biography.md"))
+    out({ deployed: live, backup })
+  }
+  if (adopted && has("--publish")) {
+    execFileSync("git", ["-C", join(DIR, ".."), "push"], { encoding: "utf8" })
+    const rows = core.readLedger(DIR)
+    writeFileSync(join(DIR, "stamps", `head-${rows.length}.txt`), rows.at(-1).hash + "\n")
+    try { execFileSync("ots", ["stamp", join(DIR, "stamps", `head-${rows.length}.txt`)], { encoding: "utf8", timeout: 120000 }) } catch { console.error("ots stamp unavailable, head file kept for later stamping") }
+    execFileSync("sh", [join(DIR, "mirror.sh")], { encoding: "utf8", timeout: 180000 })
+    core.append(DIR, { type: "publish", proposal: id, head: rows.at(-1).hash })
+    out({ published: true })
+  }
+  if (has("--commit")) out(`commit ${commit(`ester: round ${id}: ${outcome.result ?? outcome.state}`)}`)
 } else if (command === "note") {
   // a row the procedure writes about its own run (mirror, timestamp proof, push): type and a JSON object
   guard()

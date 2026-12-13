@@ -527,3 +527,31 @@ test("scope, the frame of the second genesis: a personality shared by the models
   assert.equal(P1("The charter describes no shared personality.").ok, true)
   assert.equal(P1("A model may choose to have the name of the arrangement shown before the name of its work in its signature line.").ok, true)
 })
+
+test("batched writes chain exactly like immediate writes and verify passes", async () => {
+  const dir = fresh(NAME)
+  ester.register(dir, "001.md")
+  ester.beginBatch(dir)
+  await ester.runRound(dir, "001", MODELS, yes)
+  assert.equal(ester.readLedger(dir).length > 0, true) // buffered rows are visible in-batch
+  assert.equal(ester.verify(dir).ok, true)
+  const flushed = ester.endBatch(dir)
+  assert.equal(flushed > 0, true)
+  assert.equal(ester.verify(dir).ok, true)
+  const path = ester.ledgerPath(dir)
+  assert.equal(readFileSync(path, "utf8").trim().split("\n").length, ester.readLedger(dir).length)
+})
+
+test("pickAmendText prefers a model other than deep, else the first text there is", async () => {
+  const dir = fresh({ "009.md": P({ id: "009", kind: "trait", prompt: "no", author: "human" }, "Some claim about the arrangement.") })
+  ester.register(dir, "009.md")
+  const amend = (text) => asker((model) => model === "p/long" ? reply("amend", { text }) : reply("yes"))
+  await ester.runRound(dir, "009", MODELS, amend("deep fix"))
+  // deep alone amended: its text is taken (nothing outside the procedure's part)
+  assert.equal(ester.pickAmendText(ester.readLedger(dir), "009", 1).text, "deep fix")
+  const dir2 = fresh({ "009.md": P({ id: "009", kind: "trait", prompt: "no", author: "human" }, "Some claim about the arrangement.") })
+  ester.register(dir2, "009.md")
+  await ester.runRound(dir2, "009", MODELS, asker((model) => model === "p/long" ? reply("amend", { text: "deep fix" }) : model === "p/quick" ? reply("amend", { text: "quick fix" }) : reply("yes")))
+  // a model other than deep amended too: its first text wins
+  assert.equal(ester.pickAmendText(ester.readLedger(dir2), "009", 1).text, "quick fix")
+})

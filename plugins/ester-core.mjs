@@ -63,9 +63,23 @@ export const rowHash = (row) => { const { hash, ...rest } = row; return sha256(c
 
 // ---------- ledger ----------
 export const ledgerPath = (dir) => join(dir, "ledger.jsonl")
+// Batched writes: between beginBatch(dir) and endBatch(dir) rows are chained in memory and flushed with one
+// file write. Hashes, numbers and prev links are computed exactly as for immediate writes, so `verify` cannot
+// tell the difference. Nothing else changes: with no open batch every append writes through at once.
+const pending = new Map() // dir -> full rows not yet flushed
+export const beginBatch = (dir) => { if (!pending.has(dir)) pending.set(dir, []) }
+export const endBatch = (dir) => {
+  const arr = pending.get(dir) ?? []
+  pending.delete(dir)
+  if (arr.length) { mkdirSync(dir, { recursive: true }); appendFileSync(ledgerPath(dir), arr.map(row => JSON.stringify(row)).join("\n") + "\n") }
+  return arr.length
+}
 export const readLedger = (dir) => {
-  if (!existsSync(ledgerPath(dir))) return []
-  return readFileSync(ledgerPath(dir), "utf8").split("\n").filter(line => line.trim()).map((line, index) => { try { return JSON.parse(line) } catch { return { n: index + 1, type: "unreadable", raw: line } } })
+  let rows = []
+  if (existsSync(ledgerPath(dir))) rows = readFileSync(ledgerPath(dir), "utf8").split("\n").filter(line => line.trim()).map((line, index) => { try { return JSON.parse(line) } catch { return { n: index + 1, type: "unreadable", raw: line } } })
+  const extra = pending.get(dir)
+  if (extra?.length) rows = rows.concat(extra)
+  return rows
 }
 const noPaths = (text) => String(text).replace(/(?:[A-Za-z]:)?[\\/](?:Users|home|private|var|tmp|root|opt|mnt|Volumes)[\\/][^\s'"`,;)]*/g, "<local path>")
 export const append = (dir, row, now = () => new Date().toISOString()) => {
@@ -75,8 +89,8 @@ export const append = (dir, row, now = () => new Date().toISOString()) => {
   if (Array.isArray(row.errors)) row = { ...row, errors: row.errors.map(noPaths) }
   const full = { n: rows.length + 1, at: now(), ...row, prev: rows.length ? rows[rows.length - 1].hash : null }
   full.hash = rowHash(full)
-  mkdirSync(dir, { recursive: true })
-  appendFileSync(ledgerPath(dir), JSON.stringify(full) + "\n")
+  if (pending.has(dir)) pending.get(dir).push(full)
+  else { mkdirSync(dir, { recursive: true }); appendFileSync(ledgerPath(dir), JSON.stringify(full) + "\n") }
   return full
 }
 export const verifyChain = (rows) => {
@@ -349,6 +363,15 @@ export const register = (dir, file, now) => {
   const scope = scopeCheck(proposal)
   if (!scope.ok) return append(dir, { type: "out-of-scope", proposal: proposal.id, file, sha256: sha256(source), author: proposal.author ?? null, hits: scope.hits }, now)
   return append(dir, { type: "proposal", proposal: proposal.id, file, sha256: sha256(source), author: proposal.author ?? null, kind: proposal.kind, title: proposal.title ?? null }, now)
+}
+// An `amend` round names no winner: the next text is the first standing replacement text of a model other
+// than the one that runs the procedure (part deep), else the first standing replacement text there is.
+export const pickAmendText = (rows, id, round) => {
+  const texts = rows.filter(row => (row.type === "ballot") && row.proposal === id && row.round === round && row.vote === "amend" && row.text)
+  const outside = texts.filter(row => row.part !== "deep")
+  const row = (outside.length ? outside : texts)[0]
+  if (!row) throw new Error(`${id}: round ${round} ended in amend with no replacement text`)
+  return { text: row.text, model: row.model, part: row.part, sample: row.sample, asking: row.asking ?? 1 }
 }
 export const revise = (dir, id, file, by, now) => {
   const rows = readLedger(dir)
