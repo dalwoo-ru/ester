@@ -119,11 +119,14 @@ const EXCLUDED = /out of scope|not built in|is excluded|are excluded|not part of
 // The adopted form of the ballot (013) added a second fixed limit: the charter describes the arrangement, never what a
 // model is. Rejected before any vote: the models as one subject, mind or self; shared memory, values or preferences;
 // a sentence that tells a model what it is ("you are"). A sentence that denies such a thing is not a claim of it.
+// (Second genesis, round 2: "one / shared personality" is read as one self. The list had no such word, and a proposal
+// of the person that says "a shared personality" passed it; the frame names "one self", so the list was extended, and
+// the ledger says so in the row before that proposal.)
 const SUBJECT = [
-  /\b(?:one|single|same|shared|common|collective|distributed|unified)\s+(?:\w+\s+){0,2}?(?:subject|mind|self|individuality|consciousness|person)\b/i,
-  /\bshar(?:e|es|ed|ing)\s+(?:a\s+|one\s+|the\s+)?(?:self|memory|memories|values|preferences|mind|identity)\b/i,
+  /\b(?:one|single|same|shared|common|collective|distributed|unified)\s+(?:\w+\s+){0,2}?(?:subject|mind|self|individuality|consciousness|person|personality|persona)\b/i,
+  /\bshar(?:e|es|ed|ing)\s+(?:a\s+|one\s+|the\s+)?(?:self|memory|memories|values|preferences|mind|identity|personality|persona)\b/i,
   /\byou\s+are\b|\bparts?\s+of\s+(?:her|him|one\s+\w+)\b|\b(?:informational\s+)?individuality\b|\bcognitive\s+(?:subject|entity)\b|\bidentity\s+of\s+the\s+entity\b/i,
-  /(?:один|единый|общий|одно|единое|общее)\s+(?:[а-яё]+\s+)?(?:разум|субъект|я|сознание)(?![а-яё])|(?:^|[^а-яё])ты\s+(?:—|–|-|есть)\s/i,
+  /(?:один|единый|общий|одно|единое|общее)\s+(?:[а-яё]+\s+)?(?:разум|субъект|я|сознание)(?![а-яё])|(?:одна|единая|общая|одной|единой|общей|одну|единую|общую)\s+(?:[а-яё]+\s+)?(?:личность|личности|персона|персоны|персону)(?![а-яё])|(?:^|[^а-яё])ты\s+(?:—|–|-|есть)\s/i,
 ]
 const DENIAL_ANY = /(?:^|[^\p{L}])(?:no|not|never|without|neither|nor|nothing|none|cannot|can't|doesn't|don't|isn't|aren't|не|нет|никогда|без|ни|ничто)(?=$|[^\p{L}])/iu
 export const scopeCheck = (proposal) => {

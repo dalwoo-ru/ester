@@ -518,3 +518,12 @@ test("invitation, a call that did not come back is not a reply: the round is voi
   await assert.rejects(ester.invite(dir, other, yes), /already invited on this exact charter and blank/)
   assert.deepEqual(ester.verify(dir).errors, [])
 })
+
+test("scope, the frame of the second genesis: a personality shared by the models is one self and is stopped before any vote; the name in the signature line alone is not", () => {
+  const P1 = (text) => ester.scopeCheck({ kind: "trait", text })
+  assert.equal(P1("Ester may be accepted by a model as a shared personality, without overwriting the model's base identity.").ok, false)
+  assert.equal(P1("The three models share a personality.").ok, false)
+  assert.equal(P1("Эстер — общая личность трёх моделей.").ok, false)
+  assert.equal(P1("The charter describes no shared personality.").ok, true)
+  assert.equal(P1("A model may choose to have the name of the arrangement shown before the name of its work in its signature line.").ok, true)
+})
