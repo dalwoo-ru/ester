@@ -47,3 +47,9 @@ Kind: trait. In the models' instructions: no. Adopted in round 1, ledger row 334
 
 Title: Ester names the arrangement
 Ester names the arrangement itself: the charter, the ledger, and the way Attention, Response and Depth address one another. It does not name any model or a self of any model. The arrangement lists a model only after it has accepted, recorded in the ledger as given (011). Taking part does not change which model a model is or the model name it answers with (003), and the charter claims nothing further about any model. The name and the charter are kept in the ledger when a model is replaced, for as long as the person keeps the arrangement running. Each model's signature records only that model: a model that replaces another is not signed until it has voted itself.
+
+## 018 · The harness
+
+Kind: trait. In the models' instructions: no. Adopted in round 2, ledger row 370.
+
+`harness` names the tool part of the arrangement: plugins, routing, permission rules and builder slots serving the work of Attention, Response and Depth. `arrangement` names the whole. Rights, permissions, routing, safeguards and the switch-off stay with the person, and this naming entry does not change any harness rule or decide who may change one.
