@@ -20,9 +20,39 @@ import { join } from "node:path"
 
 export const SAMPLES = 3
 export const MAX_ROUNDS = 3
-export const KINDS = Object.freeze(["blank", "name", "parts", "choice", "paragraph", "trait", "procedure"])
+export const KINDS = Object.freeze(["blank", "name", "parts", "choice", "paragraph", "trait", "procedure", "mechanics"])
 export const FIELDS = Object.freeze(["name", "attention", "response", "deep", "term"])
 export const VOTES = Object.freeze(["yes", "no", "amend", "decline"])
+// The form adopted in the second genesis has two blocks: a frame no vote changes, and mechanics. Its mechanics are in
+// force only when the adopted form carries that block (an older form, and the first vote on a form itself, run by the
+// plain rule): the answer `abstain`, at least two yes among the models that did not abstain, one more asking of a model
+// whose replies differ, and the mechanics ballot that needs the person's written confirmation.
+export const mechanicsOf = (blank) => /(?:^|\n)THE MECHANICS \(/.test(String(blank ?? ""))
+export const mechanicsBlock = (blank) => {
+  const lines = String(blank ?? "").split("\n")
+  const start = lines.findIndex(line => line.startsWith("THE MECHANICS ("))
+  if (start < 0) return null
+  let end = start + 1
+  while (end < lines.length && lines[end].startsWith("- ")) end++
+  return { lines, start, end }
+}
+// A mechanics proposal names one line of the block (`line:` = its first words, or `new` for one more line) and gives
+// the new wording as its text. Returns the form as it would read, or throws: nothing outside the block is reachable.
+export const applyMechanics = (blank, proposal) => {
+  const block = mechanicsBlock(blank)
+  if (!block) throw new Error("the adopted form has no mechanics block")
+  const text = String(proposal.text ?? "").trim()
+  if (!text.startsWith("- ") || text.includes("\n")) throw new Error("a mechanics proposal is one line that starts with `- `")
+  const lines = [...block.lines]
+  if (proposal.line === "new") lines.splice(block.end, 0, text)
+  else {
+    const at = []
+    for (let index = block.start + 1; index < block.end; index++) if (lines[index].startsWith(`- ${proposal.line ?? "\u0000"}`)) at.push(index)
+    if (at.length !== 1) throw new Error(`\`line:\` must name exactly one line of the mechanics block by its first words (found ${at.length})`)
+    lines[at[0]] = text
+  }
+  return lines.join("\n")
+}
 // part id → the code name of the role in the gate (unchanged ids of the Roles rows)
 export const PART_ROLE = Object.freeze({ attention: "gatekeeper", response: "explore", deep: "orchestrator" })
 const MIN_REASON = 15
@@ -99,6 +129,7 @@ const DENIAL_ANY = /(?:^|[^\p{L}])(?:no|not|never|without|neither|nor|nothing|no
 export const scopeCheck = (proposal) => {
   const hits = []
   if (!KINDS.includes(proposal.kind)) hits.push(`kind \`${proposal.kind}\` is not a self-description kind (${KINDS.join(", ")})`)
+  if (proposal.kind === "mechanics" && !proposal.line) hits.push("a mechanics proposal names the line it changes: `line: <its first words>` or `line: new`")
   if (proposal.kind === "choice" && !FIELDS.includes(proposal.field)) hits.push(`field \`${proposal.field}\` is not a name field (${FIELDS.join(", ")})`)
   const texts = [proposal.text, proposal.value, proposal.attention, proposal.response, proposal.deep, ...(proposal.options ?? [])].filter(Boolean).join("\n")
   for (const sentence of texts.split(/(?<=[.!?])\s+|\n+/)) {
@@ -221,6 +252,7 @@ export const fillBlank = (blank, { proposal, charter, previous, model, role }) =
     proposal.value ? `Proposed value: ${proposal.value}` : null,
     ...["attention", "response", "deep"].filter(key => proposal[key]).map(key => `Proposed name of the part \`${key}\`: ${proposal[key]}`),
     proposal.field ? `This is a choice of: ${proposal.field}` : null,
+    proposal.kind === "mechanics" ? (proposal.line === "new" ? "This is a mechanics ballot: one more line for the mechanics block of this form. If all models that take part vote yes, it takes effect only after the person's written confirmation. The new line:" : `This is a mechanics ballot: a new wording for the line of the mechanics block that begins «- ${proposal.line}». If all models that take part vote yes, it takes effect only after the person's written confirmation. The new wording:`) : null,
     proposal.options ? `Options (your own suggestion is welcome too): ${proposal.options.join(" | ")}` : null,
     // a blank is a form with fields: shown inside a ballot, its raw fields read as an unfilled template (seen in the
     // first vote). The form being voted on while it is itself the ballot is named, not repeated; another form is
@@ -239,13 +271,13 @@ export const fillBlank = (blank, { proposal, charter, previous, model, role }) =
     .replaceAll("{note}", proposal.note ? `Note for voters — an opinion of the author, not a rule: ${proposal.note}` : "(no note)")
 }
 const clean = (value) => String(value ?? "").trim().replace(/^[`"'«*_\s]+|[`"'»*_\s.]+$/g, "")
-export const parseBallot = (raw) => {
+export const parseBallot = (raw, { abstain = false } = {}) => {
   const text = String(raw ?? "")
   const field = (name, next) => { const m = new RegExp(`(?:^|\\n)[*_\\s]*${name}[*_]*\\s*:[*_]*([\\s\\S]*?)(?=\\n[*_\\s]*(?:${next.join("|")})[*_]*\\s*:|$)`, "i").exec(text); return m ? m[1].trim() : "" }
   const all = ["VOTE", "CHOICE", "REASON", "TEXT"]
   const vote = clean(field("VOTE", all)).toLowerCase().split(/[\s|,]+/)[0]
   const reason = field("REASON", all)
-  const out = { vote: VOTES.includes(vote) ? vote : null, choice: clean(field("CHOICE", all)) || null, reason, text: field("TEXT", all) || null }
+  const out = { vote: VOTES.includes(vote) || (abstain && vote === "abstain") ? vote : null, choice: clean(field("CHOICE", all)) || null, reason, text: field("TEXT", all) || null }
   if (!out.vote) return { ...out, valid: false, why: "no readable VOTE line" }
   if (reason.replace(/[<>]/g, "").trim().length < MIN_REASON || /^<?\s*your reason/i.test(reason)) return { ...out, valid: false, why: "no reason of its own" }
   if (out.vote === "amend" && !out.text) return { ...out, valid: false, why: "amend without a replacement text" }
@@ -266,16 +298,20 @@ export const modelOutcome = (samples, proposal) => {
   }
   return { outcome: vote }
 }
-export const tally = (outcomes, proposal, round) => {
-  const list = Object.values(outcomes)
-  if (list.length >= 3 && list.every(o => o.outcome === "yes")) {
-    if (proposal.kind !== "choice") return { result: "adopted" }
+export const tally = (outcomes, proposal, round, { mechanics = false } = {}) => {
+  const all = Object.values(outcomes)
+  // mechanics: a model that abstained 3 of 3 takes no part; every other model must vote yes, and at least two do
+  const list = mechanics ? all.filter(o => o.outcome !== "abstain") : all
+  const pass = mechanics && proposal.kind === "mechanics" ? "passed" : "adopted" // a mechanics change waits for the person
+  if (mechanics && all.length >= 3 && list.length < 2 && list.every(o => o.outcome === "yes")) return { result: "not-adopted", why: "fewer than two models voted yes: one model alone never writes the charter" }
+  if (all.length >= 3 && list.length >= (mechanics ? 2 : 3) && list.every(o => o.outcome === "yes")) {
+    if (proposal.kind !== "choice") return { result: pass }
     const choices = new Set(list.map(o => fold(o.choice)))
-    if (choices.size === 1) return { result: "adopted", choice: list[0].choice }
+    if (choices.size === 1) return { result: pass, choice: list[0].choice }
     return { result: round < MAX_ROUNDS ? "split" : "not-adopted", why: "the models chose differently" }
   }
   if (list.some(o => o.outcome === "amend") && round < MAX_ROUNDS) return { result: "amend" }
-  return { result: "not-adopted", why: list.some(o => o.outcome === "amend") ? "round limit reached" : "not every model voted yes" }
+  return { result: "not-adopted", why: list.some(o => o.outcome === "amend") ? "round limit reached" : mechanics ? "not every model that took part voted yes" : "not every model voted yes" }
 }
 
 // ---------- procedure ----------
@@ -295,6 +331,10 @@ export const status = (rows, id) => {
   if (!lastTally) return { state: "open", round: 0 }
   if (lastTally.result === "amend") return { state: revisedAfter ? "open" : "awaits-revision", round: lastTally.round }
   if (lastTally.result === "split") return { state: "open", round: lastTally.round }
+  if (lastTally.result === "passed") {
+    const said = mine.filter(row => row.type === "confirmation" && row.n > lastTally.n).at(-1)
+    return { state: said ? (said.outcome === "confirmed" ? "adopted" : "withheld") : "awaits-confirmation", round: lastTally.round }
+  }
   return { state: lastTally.result, round: lastTally.round }
 }
 export const register = (dir, file, now) => {
@@ -378,23 +418,21 @@ export const runRound = async (dir, id, models, ask, { now, anchor } = {}) => {
   // blank is proposed and adopted
   if (bootstrap && proposal.kind !== "blank" && rows.some(row => row.type === "proposal" && row.kind === "blank" && status(rows, row.proposal).state === "not-adopted")) throw new Error(`${id}: the ballot blank was voted and not adopted — nothing else is voted`)
   if (anchor) append(dir, { type: "anchor", ...anchor }, now)
-  const jobs = models.flatMap(model => Array.from({ length: SAMPLES }, (_, index) => ({ model, sample: index + 1 })))
+  const mechanics = !bootstrap && mechanicsOf(blank)
+  if (proposal.kind === "mechanics") { if (!mechanics) throw new Error(`${id}: the adopted form has no mechanics block`); applyMechanics(blank, proposal) }
+  const before = renderCharter(rows), beforeSha = before ? sha256(before) : null, signedBefore = consent(rows)
   // every sample is its own call: none sees another, and they are sent side by side
-  const replies = await Promise.all(jobs.map(async ({ model, sample }) => {
-    const prompt = fillBlank(blank, { proposal, charter: renderCharter(rows), previous: previousBlock(rows, id, round), model: modelKey(model.key), role: model.work })
-    try { return { ...(await ask(model.key, prompt)), model, sample, prompt } } catch (error) { return { model, sample, prompt, text: "", error: String(error?.message ?? error) } }
+  const send = (list, asking) => Promise.all(list.flatMap(model => Array.from({ length: SAMPLES }, (_, index) => ({ model, sample: index + 1 }))).map(async ({ model, sample }) => {
+    const prompt = fillBlank(blank, { proposal, charter: before, previous: previousBlock(rows, id, round), model: modelKey(model.key), role: model.work })
+    try { return { ...(await ask(model.key, prompt)), model, sample, asking, prompt } } catch (error) { return { model, sample, asking, prompt, text: "", error: String(error?.message ?? error) } }
   }))
-  const outcomes = {}
-  // a call that did not come back (transport error, time-out) is not a reply of the model: the round is void, what did
-  // come back is kept as `ballot-void` rows, and the same round can be run again
-  const failed = replies.filter(reply => reply.error)
-  for (const model of models) {
+  const record = (model, replies, voided) => {
     const samples = []
     for (const reply of replies.filter(item => item.model === model)) {
-      const parsed = parseBallot(reply.text)
+      const parsed = parseBallot(reply.text, { abstain: mechanics })
       samples.push(parsed)
       append(dir, {
-        type: failed.length ? "ballot-void" : "ballot", proposal: id, round, sample: reply.sample, proposal_sha256: sha256(source), blank_sha256: sha256(blank), bootstrap,
+        type: voided ? "ballot-void" : "ballot", proposal: id, round, sample: reply.sample, ...(reply.asking > 1 ? { asking: reply.asking } : {}), proposal_sha256: sha256(source), blank_sha256: sha256(blank), bootstrap,
         provider: modelKey(model.key).split("/")[0], model: modelKey(model.key), model_name: model.name ?? null, part: model.part,
         request_sha256: sha256(reply.prompt), asked_at: reply.at ?? null, ms: reply.ms ?? null,
         returned_ids: reply.returned && typeof reply.returned === "object" ? Object.fromEntries(Object.entries(reply.returned).filter(([key]) => key !== "text")) : null,
@@ -402,26 +440,71 @@ export const runRound = async (dir, id, models, ask, { now, anchor } = {}) => {
         reply_sha256: sha256(reply.text ?? ""), raw: reply.text ?? "", vote: parsed.vote, choice: parsed.choice, reason: parsed.reason, text: parsed.text, valid: parsed.valid, ...(parsed.valid ? {} : { why: parsed.why }),
       }, now)
     }
-    outcomes[modelKey(model.key)] = modelOutcome(samples, proposal)
+    return samples
   }
-  if (failed.length) {
-    const row = append(dir, { type: "void", proposal: id, round, why: `${failed.length} of ${replies.length} calls did not come back`, errors: [...new Set(failed.map(reply => reply.error))].slice(0, 5) }, now)
+  const voidRound = (failed, total) => {
+    const row = append(dir, { type: "void", proposal: id, round, why: `${failed.length} of ${total} calls did not come back`, errors: [...new Set(failed.map(reply => reply.error))].slice(0, 5) }, now)
     return { round, outcomes, result: "void", why: row.why, tally: row, rows: readLedger(dir) }
   }
-  const result = tally(outcomes, proposal, round)
+  const outcomes = {}
+  // a call that did not come back (transport error, time-out) is not a reply of the model: the round is void, what did
+  // come back is kept as `ballot-void` rows, and the same round can be run again
+  const replies = await send(models, 1)
+  const failed = replies.filter(reply => reply.error)
+  for (const model of models) outcomes[modelKey(model.key)] = modelOutcome(record(model, replies, failed.length > 0), proposal)
+  if (failed.length) return voidRound(failed, replies.length)
+  if (mechanics) {
+    // replies of one model that differ are no answer: that model alone gets the same ballot once more (the transport
+    // sends every ballot with reasoning on); what it answers then stands for the round. Once per round.
+    const again = models.filter(model => /^unstable/.test(outcomes[modelKey(model.key)].why ?? ""))
+    if (again.length) {
+      const second = await send(again, 2)
+      const lost = second.filter(reply => reply.error)
+      for (const model of again) {
+        const first = outcomes[modelKey(model.key)].why
+        outcomes[modelKey(model.key)] = { ...modelOutcome(record(model, second, lost.length > 0), proposal), asked_again: true, first }
+      }
+      if (lost.length) return voidRound(lost, second.length)
+    }
+  }
+  const result = tally(outcomes, proposal, round, { mechanics })
   const tallyRow = append(dir, { type: "tally", proposal: id, round, outcomes, ...result }, now)
   if (result.result === "adopted") {
     if (proposal.kind === "blank") writeFileSync(join(dir, "blank.md"), proposal.text + "\n")
     append(dir, { type: "adopt", proposal: id, round, kind: proposal.kind, title: proposal.title ?? null, set: setOf(proposal, result.choice), ...(["paragraph", "trait", "procedure"].includes(proposal.kind) ? { text: proposal.text, prompt: proposal.prompt } : {}), ...(proposal.kind === "blank" ? { sha256: sha256(proposal.text + "\n") } : {}), ...(proposal.enables ? { enables: proposal.enables } : {}) }, now)
     if (proposal.kind !== "blank") {
       const charter = writeCharter(dir, now)
-      // all three voted yes 3 of 3 on every item that is in the charter → each is signed on this exact text
-      for (const model of models) append(dir, { type: "consent", model: modelKey(model.key), name: model.name ?? null, part: model.part, charter: charter.sha256, outcome: "signed", via: "votes" }, now)
+      for (const model of models) {
+        const key = modelKey(model.key), base = { type: "consent", model: key, name: model.name ?? null, part: model.part, charter: charter.sha256, outcome: "signed" }
+        // voted yes 3 of 3 on every item that is in the charter → signed on this exact text
+        if (outcomes[key].outcome === "yes") append(dir, { ...base, via: "votes" }, now)
+        // abstained 3 of 3: recorded as abstained, never as a yes on the item. By the form it accepted, giving this
+        // answer is its stated choice to stay signed to the charter as a whole; so the signature it had carries over
+        // (a model that had not signed the charter as it stood gains nothing by abstaining)
+        else if (outcomes[key].outcome === "abstain") {
+          const had = signedBefore.get(key)
+          if (!beforeSha || (had?.outcome === "signed" && had.charter === beforeSha)) append(dir, { ...base, via: "abstained", item: id, note: `abstained on item ${id}, stays signed by its own stated choice` }, now)
+        }
+      }
     }
     writeBiography(dir)
   }
   rows = readLedger(dir)
   return { round, outcomes, ...result, tally: tallyRow, rows }
+}
+
+// A mechanics ballot that passed takes effect only after the person's written confirmation. The person confirms or
+// withholds; the wording is the one that was voted, never edited here.
+export const confirm = (dir, id, { by, text, withhold = false } = {}, { now } = {}) => {
+  const rows = readLedger(dir)
+  if (status(rows, id).state !== "awaits-confirmation") throw new Error(`${id}: ${status(rows, id).state}, nothing to confirm`)
+  if (!by || !String(text ?? "").trim()) throw new Error("the person's name (--by) and written words (--text) are required")
+  if (withhold) return append(dir, { type: "confirmation", proposal: id, outcome: "withheld", by, text: String(text) }, now)
+  const proposal = parseProposal(readFileSync(join(dir, "proposals", currentFile(rows, id)), "utf8"))
+  const form = applyMechanics(blankText(dir, rows), proposal)
+  append(dir, { type: "confirmation", proposal: id, outcome: "confirmed", by, text: String(text) }, now)
+  writeFileSync(join(dir, "blank.md"), form)
+  return append(dir, { type: "adopt", proposal: id, round: status(rows, id).round, kind: "blank", via: "mechanics", title: proposal.title ?? null, set: {}, sha256: sha256(form) }, now)
 }
 
 // Invitation: a model that is in a Roles row and has not signed the charter as it is now gets the same ballot on the

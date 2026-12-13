@@ -6,6 +6,7 @@
 //   node ester.mjs propose <file.md> | --all   register a file of proposals/ (scope check first)
 //   node ester.mjs vote <id> [--commit]        one round: 3 models × 3 independent replies
 //   node ester.mjs revise <id> <file.md> --by <author>     the changed text after an `amend` round
+//   node ester.mjs confirm|withhold <id> --by <person> --text "…"   the person's word on a mechanics ballot that passed
 //   node ester.mjs invite <route id>           the whole charter to a model that has not signed it
 //   node ester.mjs reflect <route id>          after a decline: ask the signed parts, file what they propose
 //   node ester.mjs first-question              once after Genesis: one question to each signed part
@@ -112,6 +113,11 @@ if (command === "verify") {
   guard()
   const row = core.voidTally(DIR, args[1], flag("--why"))
   out(`row ${row.n} void ${row.proposal} round ${row.round}`)
+} else if (command === "confirm" || command === "withhold") {
+  // node ester.mjs confirm|withhold <id> --by <the person> --text "<his written words>": a mechanics ballot that passed
+  guard()
+  const row = core.confirm(DIR, args[1], { by: flag("--by"), text: flag("--text"), withhold: command === "withhold" })
+  out(`${args[1]}  ${row.type}${row.outcome ? ` ${row.outcome}` : ""}  row ${row.n}`)
 } else if (command === "note") {
   // a row the procedure writes about its own run (mirror, timestamp proof, push): type and a JSON object
   guard()

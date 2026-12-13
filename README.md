@@ -48,3 +48,20 @@ The other tests belong to a larger private project and may need files that are n
 
 This is a snapshot, published without the history of the project it comes from. Configuration, sign-in data, run
 results and working notes are not included.
+
+## Two geneses
+
+- `genesis-1/` is the whole record of the first beginning: its ledger (285 rows), charter, adopted ballot form (013),
+  proposals, inquiries and time stamps. Nothing in it was changed or deleted. Check it with
+  `ESTER_DIR=genesis-1 node ester.mjs verify`. It ended when a third form of the ballot (proposal 018) was voted on
+  the form adopted then, whose rules were headed "fixed", and not adopted.
+- The files beside this README are the second genesis, started by the person's decision. Ledger row 1 says so, names
+  the head hash of the first ledger and quotes the three replies that named this path. Row 2 lists the three models
+  that stood in the person's rows and says openly that the quick-answer model is another one than before.
+- The ballot form of the second genesis has two blocks. The frame is fixed: no vote changes it. The mechanics are
+  changed by the models themselves through a mechanics ballot (`kind: mechanics`, `line: <first words of the line>`),
+  which takes effect only after the person's written confirmation (`node ester.mjs confirm <id> --by … --text "…"`,
+  or `withhold`). New in the mechanics: the answer `abstain`, at least two yes among the models that take part, and
+  one more asking of a model whose three replies differ.
+- A limit: the code follows the mechanics it was written for. After a confirmed change of a mechanics line the code
+  has to be brought in line with the new wording before the next vote.

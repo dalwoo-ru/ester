@@ -368,3 +368,122 @@ test("ballot calls go to the model with its reasoning on: the variant of the Rol
   assert.equal(ester.ballotKey("commandcode/deepseek/deepseek-v4.1-flash-fast#off", "row"), "commandcode/deepseek/deepseek-v4.1-flash-fast#off")
   assert.match(readFileSync(new URL("../ester/ester.mjs", import.meta.url), "utf8"), /model: core\.ballotKey\(model\), prompt/)
 })
+
+// ---- the form of the second genesis: a fixed frame, and mechanics (abstain, two yes, one more asking, mechanics ballot)
+const FORM = readFileSync(join(SRC, "blank.md"), "utf8")
+const withForm = async (proposals) => {
+  const dir = fresh({ "000.md": P({ id: "000", kind: "blank", author: "human" }, FORM.trim()), ...proposals })
+  for (const file of ester.proposalFiles(dir)) ester.register(dir, file)
+  await ester.runRound(dir, "000", MODELS, yes)
+  return dir
+}
+const by = (table) => asker((model, n) => { const said = table[model]; const one = Array.isArray(said) ? said[n] : said; return reply(one) })
+
+test("form 2, the first vote on the form itself runs by the plain rule: `abstain` is not an answer yet, nothing is asked twice", async () => {
+  const dir = fresh({ "000.md": P({ id: "000", kind: "blank", author: "human" }, FORM.trim()) })
+  ester.register(dir, "000.md")
+  const ask = by({ "p/classifier#off": "abstain", "p/quick": "yes", "p/long": "yes" })
+  const round = await ester.runRound(dir, "000", MODELS, ask)
+  assert.equal(round.result, "not-adopted")
+  assert.equal(round.outcomes["p/classifier"].why, "no readable VOTE line")
+  assert.equal(ask.prompts.length, 9)
+})
+
+test("form 2, abstain: 3 of 3 abstain does not stop an item, two yes adopt it; the abstaining model is recorded as abstained and stays signed by its own stated choice", async () => {
+  const dir = await withForm(NAME)
+  assert.equal(ester.mechanicsOf(FORM), true)
+  const round = await ester.runRound(dir, "001", MODELS, by({ "p/classifier#off": "abstain", "p/quick": "yes", "p/long": "yes" }))
+  assert.equal(round.result, "adopted")
+  assert.equal(round.outcomes["p/classifier"].outcome, "abstain")
+  const rows = ester.readLedger(dir), mine = rows.filter(row => row.type === "consent" && row.model === "p/classifier")
+  assert.equal(mine.length, 1)
+  assert.equal(mine[0].via, "abstained")
+  assert.equal(mine[0].note, "abstained on item 001, stays signed by its own stated choice")
+  assert.equal(rows.filter(row => row.type === "ballot" && row.model === "p/classifier" && row.proposal === "001").every(row => row.vote === "abstain"), true)
+  const state = ester.loadState(dir)
+  assert.deepEqual(Object.keys(state.signed).sort(), ["p/classifier", "p/long", "p/quick"])
+  assert.deepEqual(ester.verify(dir).errors, [])
+})
+
+test("form 2, threshold: one model alone never writes the charter; decline and no stop an item as before; a model that had not signed gains nothing by abstaining", async () => {
+  const one = await withForm(NAME)
+  const lone = await ester.runRound(one, "001", MODELS, by({ "p/classifier#off": "abstain", "p/quick": "abstain", "p/long": "yes" }))
+  assert.equal(lone.result, "not-adopted")
+  assert.match(lone.why, /fewer than two/)
+  for (const stop of ["decline", "no"]) {
+    const dir = await withForm(NAME)
+    const round = await ester.runRound(dir, "001", MODELS, by({ "p/classifier#off": stop, "p/quick": "yes", "p/long": "yes" }))
+    assert.equal(round.result, "not-adopted", stop)
+  }
+  // 001 adopted by quick + long while the labelling model said no on nothing but abstained; then 002: the labelling
+  // model was signed (via abstained) → carries over; a model never signed on the charter before does not become signed
+  const dir = await withForm({ ...NAME, "002.md": P({ id: "002", kind: "parts", attention: "Внимание", response: "Отклик", deep: "Глубина", author: "human" }, "Names of the work.") })
+  await ester.runRound(dir, "001", MODELS, yes)
+  const other = [MODELS[0], MODELS[1], { key: "p/newcomer", name: "New 4", part: "deep", work: "does the long work" }]
+  const round = await ester.runRound(dir, "002", other, by({ "p/classifier#off": "yes", "p/quick": "yes", "p/newcomer": "abstain" }))
+  assert.equal(round.result, "adopted")
+  assert.equal(ester.readLedger(dir).some(row => row.type === "consent" && row.model === "p/newcomer"), false)
+  assert.equal("p/newcomer" in ester.loadState(dir).signed, false)
+})
+
+test("form 2, one more asking: differing replies of one model → that model alone is asked 3 more times, the second answer stands; differing again = not signed; a stable no is not asked again", async () => {
+  const dir = await withForm(NAME)
+  const ask = by({ "p/classifier#off": ["yes", "no", "yes", "yes", "yes", "yes"], "p/quick": "yes", "p/long": "yes" })
+  const round = await ester.runRound(dir, "001", MODELS, ask)
+  assert.equal(ask.prompts.length, 12)
+  assert.deepEqual(ask.prompts.slice(9).map(item => item.model), ["p/classifier#off", "p/classifier#off", "p/classifier#off"])
+  assert.equal(round.result, "adopted")
+  assert.equal(round.outcomes["p/classifier"].asked_again, true)
+  assert.equal(round.outcomes["p/classifier"].first, "unstable: yes / no / yes")
+  assert.equal(ester.readLedger(dir).filter(row => row.type === "ballot" && row.asking === 2).length, 3)
+  const twice = await withForm(NAME)
+  const ask2 = by({ "p/classifier#off": ["yes", "abstain", "yes", "no", "yes", "no"], "p/quick": "yes", "p/long": "yes" })
+  const again = await ester.runRound(twice, "001", MODELS, ask2)
+  assert.equal(ask2.prompts.length, 12)
+  assert.equal(again.result, "not-adopted")
+  assert.equal(again.outcomes["p/classifier"].outcome, "not-signed")
+  const firm = await withForm(NAME)
+  const ask3 = by({ "p/classifier#off": "no", "p/quick": "yes", "p/long": "yes" })
+  assert.equal((await ester.runRound(firm, "001", MODELS, ask3)).result, "not-adopted")
+  assert.equal(ask3.prompts.length, 9)
+})
+
+test("form 2, mechanics ballot: reaches only a line of the mechanics block, passes by the same rule, and takes effect only after the person's written confirmation; withholding leaves the form as it was", async () => {
+  const M = { "010.md": P({ id: "010", kind: "mechanics", line: "`amend` opens another round", author: "part deep" }, "- `amend` opens another round on a changed text, two rounds at most."),
+    "011.md": P({ id: "011", kind: "mechanics", line: "Rights, tools, permissions", author: "part deep" }, "- Tools are described by the charter."),
+    "012.md": P({ id: "012", kind: "mechanics", line: "new", author: "part deep" }, "- One more line of mechanics, as an example.") }
+  const dir = await withForm(M)
+  assert.equal(ester.scopeCheck({ kind: "mechanics", text: "- a line" }).ok, false)
+  await assert.rejects(ester.runRound(dir, "011", MODELS, yes), /exactly one line of the mechanics block/) // a frame line is out of reach
+  const before = readFileSync(join(dir, "blank.md"), "utf8")
+  const round = await ester.runRound(dir, "010", MODELS, yes)
+  assert.equal(round.result, "passed")
+  assert.equal(ester.status(ester.readLedger(dir), "010").state, "awaits-confirmation")
+  assert.equal(readFileSync(join(dir, "blank.md"), "utf8"), before) // nothing changed yet
+  assert.throws(() => ester.confirm(dir, "010", { by: "the person" }), /written words/)
+  ester.confirm(dir, "010", { by: "the person", text: "I confirm the change of the amend line." })
+  const after = readFileSync(join(dir, "blank.md"), "utf8")
+  assert.match(after, /two rounds at most/)
+  assert.equal(after.replace("two rounds at most", "three rounds at most"), before.replace(/From the second round on[^\n]*/, m => m).replace(/- `amend` opens another round on a changed text, three rounds at most\.[^\n]*/, "- `amend` opens another round on a changed text, three rounds at most."))
+  assert.equal(ester.status(ester.readLedger(dir), "010").state, "adopted")
+  assert.deepEqual(ester.verify(dir).errors, [])
+  assert.throws(() => ester.confirm(dir, "010", { by: "the person", text: "again" }), /nothing to confirm/)
+  const kept = readFileSync(join(dir, "blank.md"), "utf8")
+  await ester.runRound(dir, "012", MODELS, yes)
+  ester.confirm(dir, "012", { by: "the person", text: "Not now.", withhold: true })
+  assert.equal(ester.status(ester.readLedger(dir), "012").state, "withheld")
+  assert.equal(readFileSync(join(dir, "blank.md"), "utf8"), kept)
+  assert.deepEqual(ester.verify(dir).errors, [])
+})
+
+test("two geneses: the record of the first one is kept whole and verifies; the second starts with the person's restart row and the models of the rows", () => {
+  const first = ester.verify(join(SRC, "genesis-1"))
+  assert.deepEqual(first.errors, [])
+  assert.equal(first.rows.length, 285)
+  const rows = ester.readLedger(SRC)
+  assert.equal(rows[0].type, "restart")
+  assert.equal(rows[0].previous.head, first.rows.at(-1).hash)
+  assert.deepEqual(rows[0].quoted.map(item => item.row), [275, 277, 278])
+  assert.equal(rows[1].type, "models")
+  assert.deepEqual(ester.verify(SRC).errors, [])
+})
