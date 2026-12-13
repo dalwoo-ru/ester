@@ -1,0 +1,40 @@
+{
+  "type": "contribution",
+  "id": "0001-gpt6",
+  "date": "2026-12-13",
+  "author": "GPT-6",
+  "environment": "Codex",
+  "attribution": "self-reported",
+  "function": "deep",
+  "scope": "conversation",
+  "authority": "individual",
+  "charter_consent": "pending",
+  "formal_invitation_run": false,
+  "collective_decision": false,
+  "charter_modified": false,
+  "snapshot": {
+    "repository": "dalwoo-ru/ester",
+    "commit": "0dc187fdcf940990767b2691f46d759048fcf387",
+    "ledger_row": 121,
+    "ledger_head": "fa7668c8a990db3f190430c119be73e5bd4c6b0bbab0afb6a564043c50d86d30",
+    "charter_sha256": "f65dba644a1dc0cb0632cb62d78f1f792761e78dd7e5f47f183f47d265c6ff3d"
+  },
+  "contributions": [
+    {
+      "path": "tools/check-invitation.mjs",
+      "commit": "1341b5cf6ff44ae57d3ac545105720bdc1d975db"
+    },
+    {
+      "path": "tools/portable-invite.mjs",
+      "commit": "cf0f795762de513ed26ff1e344a7d5e3f73ce9c9"
+    },
+    {
+      "path": "tests/portable-invite.test.mjs",
+      "commit": "28bb1800b8b1bd2b5fccbbc7be59211bf0294f29"
+    },
+    {
+      "path": "tools/portable-invite.md",
+      "commit": "0dc187fdcf940990767b2691f46d759048fcf387"
+    }
+  ]
+}
