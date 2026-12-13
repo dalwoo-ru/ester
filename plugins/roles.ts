@@ -1401,6 +1401,7 @@ export default Plugin.define({
       if (previous) previous.live = false
       const watch = new AbortController()
       const started = Date.now()
+      let releaseTimer: ReturnType<typeof setTimeout> | undefined
       try {
         // Live card: `session.tool.progress` replaces the running call's metadata → link to the child right away.
         try {
@@ -1451,8 +1452,14 @@ export default Plugin.define({
         })()
         settle.catch(() => {})
         const first = process.env.OPENCODE_ROLES_DETACH === "0" ? "done" as const
-          : await Promise.race([settle.then(() => "done" as const, () => "done" as const), humanWrote(parent, watch.signal).then(() => "human" as const)])
-        if (first === "human" && !context.signal?.aborted) {
+          : await Promise.race([
+            settle.then(() => "done" as const, () => "done" as const),
+            humanWrote(parent, watch.signal).then(() => "human" as const),
+            ...(plan.builder ? [new Promise<"timer">(resolve => {
+              releaseTimer = setTimeout(() => resolve("timer"), 20_000)
+            })] : []),
+          ])
+        if (first !== "done" && !context.signal?.aborted) {
           released = true
           const mark = { live: true }
           detached.set(childID, mark)
@@ -1464,7 +1471,9 @@ export default Plugin.define({
           log(`subagent detach session=${childID} parent=${parent}`)
           return {
             content: [{ type: "text" as const, text: `sessionID: ${childID}\nSTILL RUNNING (${await progressLine(childID, seen, started)}). ` +
-              `Released because the human wrote. Answer them now from what you know; no new subagent call for the running task. ` +
+              (first === "timer"
+                ? `Released after 20 s. End this turn now; do not wait, poll, or call subagent again for the running task. `
+                : `Released because the human wrote. Answer them now from what you know; no new subagent call for the running task. `) +
               `Its report arrives by itself as a message. Human changes the task → subagent with this sessionID + the change.` }],
             metadata: { sessionID: childID, status: "completed" },
           }
@@ -1484,6 +1493,7 @@ export default Plugin.define({
           metadata: { sessionID: childID, status: "completed" },
         }
       } finally {
+        clearTimeout(releaseTimer)
         watch.abort()
         context.signal?.removeEventListener("abort", stop)
       }

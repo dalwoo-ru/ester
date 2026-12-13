@@ -1187,6 +1187,30 @@ test("n-open: a human message during a blocking subagent call releases the turn,
   assert.equal(feed.listeners.size, subscriptionsBefore, "per-call subscription is disposed; plugin status watcher remains")
 })
 
+test("release20s: a long builder releases without a human message and keeps running", async () => {
+  const subscriptionsBefore = feed.listeners.size
+  await events.get("prompt")({ sessionID: "human", prompt: { text: "<long task>", files: [] }, metadata: {} })
+  let release
+  run.hold = new Promise(resolve => { release = resolve })
+  run.reply = () => final("ST=done; RESULT=late")
+  const interrupted = run.interrupted.length
+  const started = Date.now()
+  try {
+    const result = await subagent({ prompt: "DIR: long" })
+    assert.ok(Date.now() - started >= 19_500)
+    assert.ok(Date.now() - started < 25_000)
+    assert.match(result.content[0].text, /STILL RUNNING/)
+    assert.match(result.content[0].text, /End this turn now; do not wait, poll/)
+    assert.doesNotMatch(result.content[0].text, /RESULT=late/)
+    assert.equal(run.interrupted.length, interrupted)
+    assert.equal(feed.listeners.size, subscriptionsBefore)
+  } finally {
+    run.hold = undefined
+    release()
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+})
+
 test("n-open: loop tool = director's handle on the skill; workers only read status", async () => {
   const skill = join(temp, "config", "skills", "loop")
   mkdirSync(skill, { recursive: true })
