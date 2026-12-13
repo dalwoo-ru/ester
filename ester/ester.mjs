@@ -15,11 +15,9 @@
 //   node ester.mjs first-question              once after Genesis: one question to each signed part
 // Models: --models <file.json> = [{ key, name, part: attention|response|deep, work }] — the three Roles rows as they are now.
 // Transport: ESTER_BALLOT_JOBS = the folder the ballot plugin of a running OpenCode server watches (`ballot-rig.ts`).
-import { execFileSync, execFile } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, appendFileSync, unlinkSync } from "node:fs"
-import { promisify } from "node:util"
 import { homedir } from "node:os"
-const runApi = promisify(execFile)
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as core from "../plugins/ester-core.mjs"
@@ -48,7 +46,9 @@ const ask = async (model, prompt) => {
   const started = Date.now()
   while (!existsSync(answer)) { if (Date.now() - started > 300000) throw new Error("no reply in 300 s"); await new Promise(done => setTimeout(done, 400)) }
   const reply = JSON.parse(readFileSync(answer, "utf8"))
-  if (reply.error) throw new Error(reply.error)
+  if (reply.error) throw Object.assign(new Error(reply.error), {
+    retryable: !/ModelNotFound|Unauthorized|activate|ProviderNotFound|UnsupportedModel|"status":4/i.test(reply.error),
+  })
   return reply
 }
 const git = (...argv) => execFileSync("git", ["-C", DIR, ...argv], { encoding: "utf8" }).trim()
@@ -127,45 +127,23 @@ if (command === "verify") {
   const row = core.confirm(DIR, args[1], { by: flag("--by"), text: flag("--text"), withhold: command === "withhold" })
   out(`${args[1]}  ${row.type}${row.outcome ? ` ${row.outcome}` : ""}  row ${row.n}`)
 } else if (command === "round") {
-  // One command for a whole item. Transport: the live server's sessionless generate/text (no agent, no session,
-  // no tools, no history, no role text — the same call the ballot plugin makes), reached through the `opencode`
-  // CLI from a neutral caller dir (a project checkout may disable ballot models). No second server, no file copies.
+  // Same clean worker transport as inquiry/invite: run ballot-rig.ts in a separate
+  // OpenCode process with ESTER_BALLOT_JOBS. No HTTP generation endpoint or auth copies.
   guard()
   const id = args[1]
   if (!id) throw new Error("round <id> is required")
   const list = models()
-  const callerDir = flag("--caller-dir") ?? process.env.ESTER_CALLER_DIR
-  if (!callerDir) throw new Error("--caller-dir <dir> (or ESTER_CALLER_DIR) is required: the directory the opencode CLI is called from decides which models resolve")
-  mkdirSync(callerDir, { recursive: true })
+  if (!process.env.ESTER_BALLOT_JOBS) throw new Error("ESTER_BALLOT_JOBS is not set: start the clean ballot worker first")
   const mskNow = () => Date.now() + 3 * 3600 * 1000
   const defaultUntil = () => { const w = new Date(mskNow()); let dl = Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate(), 20, 40); if (dl <= Date.now()) dl += 86400000; return new Date(dl).toISOString() } // 23:40 MSK
   const until = new Date(flag("--until") ?? defaultUntil()).getTime()
   if (Number.isNaN(until)) throw new Error("--until is not a date")
-  const api = async (model, prompt) => {
-    const cut = String(model).indexOf("/")
-    const payload = JSON.stringify({ prompt, model: { providerID: String(model).slice(0, cut), id: String(model).slice(cut + 1) } })
-    const started = Date.now()
-    let stdout = "", stderr = ""
-    try { ({ stdout, stderr } = await runApi("opencode", ["api", "post", "/api/experimental/generate/text", "--data", payload], { cwd: callerDir, timeout: 300000, maxBuffer: 64 * 1024 * 1024 })) }
-    catch (error) { stdout = String(error.stdout ?? ""); stderr = String(error.stderr ?? error.message ?? error); const e = classify(stdout, stderr); e.message = `call did not come back: ${e.message}`; throw e }
-    const m = `${stdout}\n${stderr}`.match(/\{[\s\S]*\}/)
-    let body = null
-    try { body = JSON.parse(m ? m[0] : "") } catch { /* handled below */ }
-    if (!body || typeof body?.data?.text !== "string") throw Object.assign(new Error(`unreadable generate response: ${`${stdout}\n${stderr}`.slice(0, 300)}`), { retryable: true })
-    return { text: body.data.text, at: new Date(started).toISOString(), ms: Date.now() - started }
-  }
-  const classify = (stdout, stderr) => {
-    const msg = `${stdout}\n${stderr}`.replace(/\s+/g, " ").trim().slice(0, 500)
-    const tag = /"_tag":"([A-Za-z]+)"/.exec(msg)?.[1] ?? ""
-    if (/ModelNotFound|Unauthorized|activate|ProviderNotFound|UnsupportedModel|"status":4/i.test(msg + tag)) return Object.assign(new Error(msg), { retryable: false, tag })
-    return Object.assign(new Error(msg), { retryable: true, tag })
-  }
-  const ask = async (model, prompt) => api(core.ballotKey(model), prompt) // reasoning on: the row variant is dropped
+  const askRound = ask
   // reachability probe: one tiny call per row; pause/limit → wait with backoff (no model turns while waiting)
   const waits = [30, 60, 120, 300]
   let attempt = 0, probeCalls = 0
   for (;;) {
-    const results = await Promise.all(list.map(async (model) => { probeCalls++; try { await ask(model.key, "Reply with one word: ok"); return { model, ok: true } } catch (error) { return { model, ok: false, error } } }))
+    const results = await Promise.all(list.map(async (model) => { probeCalls++; try { await askRound(model.key, "Reply with one word: ok"); return { model, ok: true } } catch (error) { return { model, ok: false, error } } }))
     const fatal = results.filter(result => !result.ok && !result.error.retryable)
     if (fatal.length) throw new Error(`STOP, no substitute: unreachable rows: ${fatal.map(result => `${core.modelKey(result.model.key)}: ${result.error.message}`).join("; ")}`)
     const waiting = results.filter(result => !result.ok)
@@ -177,7 +155,7 @@ if (command === "verify") {
   }
   const t0 = Date.now()
   let calls = 0
-  const counting = async (model, prompt) => { calls++; return ask(model, prompt) }
+  const counting = async (model, prompt) => { calls++; return askRound(model, prompt) }
   let voids = 0, outcome = null
   core.beginBatch(DIR)
   try {
