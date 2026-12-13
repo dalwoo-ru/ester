@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 import { rig, core } from "./gate-rig.mjs"
 
@@ -8,8 +10,23 @@ import { rig, core } from "./gate-rig.mjs"
 // same model, same prompt, same tool list as a work order (one cache prefix); the orchestrator itself decides whether it
 // answers directly (rule 0 KNOW) or delegates. No tag in the message, no per-turn prompt or tool change.
 const prompt = readFileSync(new URL("../agents/orchestrate.md", import.meta.url), "utf8")
-// baseline = the COMMITTED live prompt (the working tree of harness/ may hold someone's unfinished edits)
-const live = execFileSync("git", ["show", "HEAD:harness/agents/orchestrator.md"], { cwd: new URL("../../../../", import.meta.url), encoding: "utf8" })
+// baseline = the COMMITTED live prompt (the working tree of harness/ may hold someone's unfinished edits).
+// Hermetic: find the enclosing git checkout by walking up from this file (never a fixed ../../../.. depth),
+// and never throw when it is absent or has no harness/ history (this snapshot has none): the migration-diff
+// test then skips, while the prompt-content tests below still run and still fail on old code.
+const live = (() => {
+  try {
+    let dir = dirname(fileURLToPath(import.meta.url))
+    while (true) {
+      if (existsSync(join(dir, ".git"))) {
+        try { return execFileSync("git", ["show", "HEAD:harness/agents/orchestrator.md"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }) } catch { return null }
+      }
+      const up = dirname(dir)
+      if (up === dir) return null
+      dir = up
+    }
+  } catch { return null }
+})()
 const sources = ["gate.ts", "gate-core.mjs", "roles.ts"].map(name => readFileSync(new URL(`../plugins/${name}`, import.meta.url), "utf8")).join("\n")
 const body = text => text.split("---").slice(2).join("---")
 
@@ -48,18 +65,21 @@ test("control: hard rule and classifier failure are plain orchestrator turns too
 })
 
 test("orchestrator prompt (ONE file, `orchestrate` and the orchestrator behind `auto`): rule 0 = the four categories + the advisory gate hint; rules 1–4 as live", () => {
-  const [mine, theirs] = [prompt, live].map(text => body(text).split("\n"))
   const triage = body(prompt).split("0. Triage")[1].split("\n1. TASK:")[0]
   for (const head of ["QUESTION → answer.", "TASK → hand to executor:", "PROPOSAL → answer + propose:", "UNCLEAR → ask:", "Mixed → the highest-need category, Task > Proposal > Question;"]) assert.ok(triage.includes(`   - ${head}`), head)
   assert.doesNotMatch(body(prompt), /\b(WORK|TALK|KNOW)\b/) // the old set is gone everywhere
   assert.match(triage, /zero tool calls[^\n]*If facts are missing[^\n]*→ rule 1 with a question-DIR/)            // question: answer, or find the facts
   assert.match(triage, /PROPOSAL[^\n]*nothing is executed until the human agrees — their yes = TASK/)
   assert.match(triage, /Gate hint: [^\n]*`\[gate: <question\|task\|proposal\|unclear> conf=<lo\|hi>\]`[^\n]*you disagree → your triage wins; `question` never stops you from delegating when facts are missing; the hint never changes your rights\. No hint → triage yourself\./)
+  // rule 2 differs from live in one thing: no `STATUS: <word>` last line (the mark line is the only fixed last line)
+  assert.doesNotMatch(prompt, /STATUS:/)
+})
+
+test("orchestrator prompt migration diff vs the committed live prompt", { skip: live ? false : "no harness/agents/orchestrator.md at HEAD of this checkout" }, () => {
+  const [mine, theirs] = [prompt, live].map(text => body(text).split("\n"))
   // what changed against the live prompt: the triage bullets of rule 0 and three words that name a category
   const gone = theirs.filter(line => !mine.includes(line)).map(line => line.trim().slice(0, 14))
   assert.deepEqual(gone, ["0. Triage ever", "- A msg with `", "- WORK: needs ", "- TALK: answer", "- UNCLEAR: two", "- Mixed (quest", "Tool result `S", "1. WORK: turn ", "2. Human reply", "4. Never run c"])
   assert.equal(mine.filter(line => !theirs.includes(line)).length, 11)
-  // rule 2 differs from live in one thing: no `STATUS: <word>` last line (the mark line is the only fixed last line)
-  assert.doesNotMatch(prompt, /STATUS:/)
   for (const rule of ["3. Acceptance:", "   Loop (human says"]) assert.ok(mine.some(line => line.startsWith(rule)) && theirs.filter(line => line.startsWith(rule)).every(line => mine.includes(line)), rule)
 })
