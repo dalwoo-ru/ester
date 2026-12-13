@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
-import { rig, sleep, STRONG } from "./gate-rig.mjs"
+import { rig, sleep, DEPTH } from "./gate-rig.mjs"
 
 test("shadow: hook returns before the classifier resolves, event untouched, a ledger row is appended afterwards", async () => {
   let release
@@ -154,7 +154,7 @@ test("enforce: gate error never blocks admission (hook swallows everything)", as
 })
 
 test("enforce: child sessions and hand-picked agents pass through untouched", async () => {
-  const gate = await rig({ sessions: { child: { agent: "builder-beta", model: STRONG, parentID: "human" }, talk: { agent: "chat", model: STRONG } } })
+  const gate = await rig({ sessions: { child: { agent: "builder-beta", model: DEPTH, parentID: "human" }, talk: { agent: "chat", model: DEPTH } } })
   for (const id of ["child", "talk"]) {
     const event = await gate.send(id, "что такое mutex?")
     assert.equal(event.metadata, undefined)

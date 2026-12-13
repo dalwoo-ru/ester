@@ -65,9 +65,9 @@ test("plugin: the label of every enforced message carries the mark (role + catal
   const hard = await gate.send("human", "докажи теорему")
   assert.equal(hard.metadata.gate.mark, O)
   // strong request: marks added to history, system and tools untouched
-  const strong = await gate.context("human", "auto", { tools: { read: {} }, model: { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }, messages: [user("что такое mutex?", E), reply("замок"), user("докажи теорему", O)] })
-  assert.deepEqual([strong.messages[1].content[0].text, strong.system[0].text, Object.keys(strong.tools)], [`замок\n\n${E}`, "HOME AGENT PROMPT", ["read"]])
-  assert.ok(strong.system.at(-1).text.startsWith(core.STRONG_MARK_RULE(O))) // the exact line, named after the model of THIS request
+  const depth = await gate.context("human", "auto", { tools: { read: {} }, model: { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }, messages: [user("что такое mutex?", E), reply("замок"), user("докажи теорему", O)] })
+  assert.deepEqual([depth.messages[1].content[0].text, depth.system[0].text, Object.keys(depth.tools)], [`замок\n\n${E}`, "HOME AGENT PROMPT", ["read"]])
+  assert.ok(depth.system.at(-1).text.startsWith(core.DEPTH_MARK_RULE(O))) // the exact line, named after the model of THIS request
   gate.stop()
   // the Roles row decides the name: another explore model → another mark
   const terra = await rig({ catalog, roles: { explore: { providerID: "openai", id: "gpt-6.1-terra" } } })
@@ -116,15 +116,15 @@ test("weak window: a history that does not fit the weak model's window goes stro
   await sleep(3100)
   assert.equal((await gate.turn("human", "а монитор?")).event.metadata.gate.route, "direct")
   gate.stop()
-  assert.equal(core.fitsWeak({ size: 127500, window: 150000 }), true)
-  assert.equal(core.fitsWeak({ size: 127501, window: 150000 }), false)
-  assert.equal(core.fitsWeak({ size: 0, window: 150000 }) && core.fitsWeak({ size: 9e6 }), true)
+  assert.equal(core.fitsResponse({ size: 127500, window: 150000 }), true)
+  assert.equal(core.fitsResponse({ size: 127501, window: 150000 }), false)
+  assert.equal(core.fitsResponse({ size: 0, window: 150000 }) && core.fitsResponse({ size: 9e6 }), true)
 })
 
 test("gate hint: advisory category line on the human message of strong turns only; pure function of the stored label", () => {
   const user = (text, gate) => ({ role: "user", content: [{ type: "text", text }], ...(gate ? { metadata: { gate } } : {}) })
   const make = () => [
-    user("что такое mutex?", { route: core.WEAK, cat: "question", conf: 0.99 }),
+    user("что такое mutex?", { route: core.RESPONSE, cat: "question", conf: 0.99 }),
     { role: "assistant", content: [{ type: "text", text: "примитив" }] },
     user("почини тест", { route: core.HARNESS, cat: "task", conf: 0.95 }),
     user("а что если…", { route: core.HARNESS, cat: "proposal", conf: 0.85 }),

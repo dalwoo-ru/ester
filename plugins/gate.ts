@@ -23,7 +23,19 @@ import { fileURLToPath } from "node:url"
 // reasoning parts are stripped for the weak model (S5). A hand-picked agent or model switches the gate off for the session.
 // Decision log + misroute log: <state>/opencode/gate/{decisions,misroutes}.jsonl (0600, never committed).
 
-const env = (name: string) => process.env[name]
+// the settings carry the names of the work; the earlier names are still read (new name first)
+const ENV_NOW: Record<string, string> = { GATE_WEAK_READ: "GATE_RESPONSE_READ", GATE_WEAK_STEPS: "GATE_RESPONSE_STEPS", GATE_TEST_WEAK: "GATE_TEST_RESPONSE", GATE_MODELS: "GATE_ATTENTION_MODELS" }
+// A desktop app is started with no environment of ours: the same settings may stand in `gate.json` beside the plugins
+// folder (`{ "GATE_MODE": "enforce", … }`, strings). The environment wins; a missing or broken file = no settings.
+const RIG_ONLY = new Set(["GATE_RIG", "GATE_TEST_WEAK", "GATE_TEST_RESPONSE", "GATE_FAKE_FILE"]) // never from a file: test hooks
+export const fileSettings = (path: string): Record<string, string> => {
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8"))
+    return Object.fromEntries(Object.entries(raw ?? {}).filter(([key, value]) => /^GATE_[A-Z_]+$/.test(key) && typeof value === "string" && !RIG_ONLY.has(key))) as Record<string, string>
+  } catch { return {} }
+}
+const FILE_SETTINGS = fileSettings(join(dirname(fileURLToPath(import.meta.url)), "..", "gate.json"))
+const env = (name: string) => (ENV_NOW[name] ? process.env[ENV_NOW[name]] ?? FILE_SETTINGS[ENV_NOW[name]] : undefined) ?? process.env[name] ?? FILE_SETTINGS[name]
 const num = (name: string, fallback: number) => {
   const value = Number(env(name))
   return env(name) !== undefined && Number.isFinite(value) ? value : fallback
@@ -75,7 +87,7 @@ export default Plugin.define({
           agent.hidden = false
           agent.description = core.AUTO_AGENT_DESCRIPTION
           agent.color = "#8b5cf6"
-          agent.system = `${String(system).replace(/\s+$/, "")}\n${process.env.GATE_WEAK_READ === "1" ? core.AUTO_AGENT_RULE_READ : core.AUTO_AGENT_RULE}\n`
+          agent.system = `${String(system).replace(/\s+$/, "")}\n${env("GATE_WEAK_READ") === "1" ? core.AUTO_AGENT_RULE_READ : core.AUTO_AGENT_RULE}\n`
           agent.permissions = base?.permissions ?? [...(agent.permissions ?? []), ...made!.permissions]
           if (base?.request) agent.request = base.request
         })
@@ -100,7 +112,7 @@ export default Plugin.define({
     // ---- classifier: sessionless generate.text, primary → fallback on error/pause only (GATE_MODELS overrides), one 2 s budget → harness, LRU ----
     // roles.ts publishes its pause table: a classifier route whose quota is on pause (openai/* shares quota:chatgpt with
     // the alpha model) is skipped at once, the next model of the chain is asked instead.
-    const classifierPaused = (model: string) => {
+    const attentionPaused = (model: string) => {
       const route = model.split("#")[0]
       return Boolean((globalThis as any).__harnessRoutePaused?.(route, route.startsWith("openai/") ? "chatgpt" : route.startsWith("commandcode/") && !route.includes("free") ? "commandcode" : undefined))
     }
@@ -134,7 +146,9 @@ export default Plugin.define({
           const listed = await ctx.agent?.list?.()
           const agents: any[] = Array.isArray(listed) ? listed : listed?.data ?? []
           const of = (id: string) => rowKey(agents.find(agent => agent?.id === id)?.model)
-          roles = { home: of(core.DEFAULTS.roleHome), classifier: of(core.DEFAULTS.roleClassifier), weak: of(core.DEFAULTS.roleWeak) }
+          // GATE_HOME_ROW: another row holds the model behind `auto` where the id `orchestrator` is still a primary agent
+          // (a config that keeps the earlier primary): a row there would pin that agent's own model
+          roles = { home: of(env("GATE_HOME_ROW") || core.DEFAULTS.roleHome), classifier: of(core.DEFAULTS.roleClassifier), weak: of(core.DEFAULTS.roleWeak) }
         } catch {}
         rolesAt = Date.now()
         rolesLoad = undefined
@@ -203,7 +217,11 @@ export default Plugin.define({
     // the part name of a role for the model that answers: only with a named charter that this exact model signed
     const partOf = (role: string, key: string | null | undefined, name?: string) => {
       const E = esterState()
-      const signed = E.signed === "*" || ester.isSigned(E, String(key ?? ""), name)
+      // the display name is compared only when it is a real one: while the catalog is not loaded yet the "name" is the
+      // tail of the route id, and comparing that made a signed model look unsigned (seen on a fresh start: label
+      // `fable`, reply signed with the plain model name for the first minute)
+      const path = String(key ?? "").split("#")[0], real = name && name !== path.slice(path.lastIndexOf("/") + 1) ? name : undefined
+      const signed = E.signed === "*" || ester.isSigned(E, String(key ?? ""), real)
       return core.esterPart(E, role, signed)
     }
     const nameOf = async (key: string | null | undefined) => {
@@ -212,15 +230,15 @@ export default Plugin.define({
     }
     const size = new Map<string, number>()  // session → tokens of its last answered request
     const compacting = new Set<string>()    // sessions with a compaction requested and not seen done yet
-    const classifierChain = () => cfg.models ?? (roles.classifier ? [roles.classifier, ...core.DEFAULTS.models.filter(model => model !== roles.classifier)] : [...core.DEFAULTS.models])
-    const classify = core.makeClassifier({ complete, models: classifierChain, paused: classifierPaused })
+    const attentionChain = () => cfg.models ?? (roles.classifier ? [roles.classifier, ...core.DEFAULTS.models.filter(model => model !== roles.classifier)] : [...core.DEFAULTS.models])
+    const classify = core.makeAttention({ complete, models: attentionChain, paused: attentionPaused })
 
     // ---- state ----
     type Decision = { id: string; route: string; text: string; ts: number; applied: boolean; dir?: string }
     const last = new Map<string, Decision>()          // per session: previous decision (prev route, /strong text, misroute target)
     const byMessage = new Map<string, any>()          // hook is not exactly-once: one decision per messageID
     const busy = new Map<string, boolean>()           // own map from session.execution.* (no session.status on 2.5.1, S10)
-    const weak = new Map<string, { id: string; at: number; role: "response"; pick: string; how: string; model?: string | null; mark?: string; part?: string | null; steps?: number }>() // session → its running weak turn (model = what answers; null = override refused → plain orchestrator turn)
+    const response = new Map<string, { id: string; at: number; role: "response"; pick: string; how: string; model?: string | null; mark?: string; part?: string | null; steps?: number }>() // session → its running weak turn (model = what answers; null = override refused → plain orchestrator turn)
     const overrides = new Map<string, number>()       // /strong: one-turn override
     const locks = new Map<string, Promise<unknown>>() // prompt hooks of one session never interleave
     const locked = <T>(sessionID: string, fn: () => Promise<T>): Promise<T> => {
@@ -328,10 +346,10 @@ export default Plugin.define({
     // weak model = the `explore` row (DEFAULTS.weakModels when the row has none). A paused model = no weak route
     // → strong. The builder slots are never a gate target.
     const targetFor = async (route: string): Promise<string | undefined> => {
-      if (route !== core.WEAK) return undefined
+      if (route !== core.RESPONSE) return undefined
       return [(await roleRows()).weak, ...core.DEFAULTS.weakModels].find(key => key && !paused(key.split("#")[0]))
     }
-    const turnOf = (sessionID: string) => { const turn = weak.get(sessionID); return turn && turn.model !== null ? turn : undefined }
+    const turnOf = (sessionID: string) => { const turn = response.get(sessionID); return turn && turn.model !== null ? turn : undefined }
     // owned = sessions whose model the gate itself set. { weak, back }: moved to a weak model of another provider (lazy
     // restore; back = the session's own model before, null = it had none → home). { home }: put on the home model because
     // the home row is on another provider than the base (no per-request override across providers). Persisted: a restart
@@ -365,14 +383,14 @@ export default Plugin.define({
     roleLookups.add(roleLookup)
     ;(globalThis as any).__gateRole = (sessionID: string) => { for (const lookup of roleLookups) { const role = lookup(sessionID); if (role) return role } return undefined }
     // roles.ts: the tools a weak turn keeps (and the only actions it is allowed); undefined = none
-    ;(globalThis as any).__gateWeakTools = cfg.weakRead ? new Set<string>(core.WEAK_TOOLS) : undefined
+    ;(globalThis as any).__gateWeakTools = cfg.weakRead ? new Set<string>(core.RESPONSE_TOOLS) : undefined
     const capped = new Set<string>() // decisions whose weak turn ran into the step cap
     // decisions whose weak turn was refused a look into `loop/**` by roles.ts (the loop is the orchestrator's): the turn
     // is handed over when it ends, whatever the weak model wrote. One global, every copy of the plugin answers for its own turns.
     const loopDenied = new Set<string>()
     const denials: Set<(sessionID: string, action: string) => void> = (globalThis as any).__gateWeakDenials ??= new Set()
     const onDenied = (sessionID: string, action: string) => {
-      const turn = weak.get(sessionID)
+      const turn = response.get(sessionID)
       if (!turn || loopDenied.has(turn.id)) return
       loopDenied.add(turn.id); cap(loopDenied as any)
       ledger({ at: "weak-loop", id: turn.id, sessionID, action })
@@ -441,14 +459,14 @@ export default Plugin.define({
       if (!hard && !f.trivial) {
         await roleRows()
         const glance = partOf("attention", roles.classifier ?? core.DEFAULTS.models?.[0]) ? `${core.esterGlance(esterState())}\n` : ""
-        call = await classify(glance + core.classifierPrompt(input.text, { prevRoute: prev?.route, attach: f.attach, weakRead: cfg.weakRead, loopActive: input.loopActive }))
+        call = await classify(glance + core.attentionPrompt(input.text, { prevRoute: prev?.route, attach: f.attach, weakRead: cfg.weakRead, loopActive: input.loopActive }))
         verdict = call.verdict
         fail = call.fail
       }
       let decision = core.decide({ f, h, verdict, fail, hard, cfg: { ...cfg, loopActive: input.loopActive } })
       // test hook (GATE_RIG=1 + GATE_TEST_WEAK=<marker>; off in live use): a message carrying the marker is sent weak whatever the
       // classifier said — the only way to exercise the escalation hop on purpose
-      if (cfg.testWeak && !input.override && input.text.includes(cfg.testWeak)) decision = { ...decision, route: core.WEAK, source: "test", conf: 1, reasons: ["test-weak"] }
+      if (cfg.testWeak && !input.override && input.text.includes(cfg.testWeak)) decision = { ...decision, route: core.RESPONSE, source: "test", conf: 1, reasons: ["test-weak"] }
       return { f, h, hard: hard ?? null, verdict, call, prev, ...decision }
     }
     const row = (id: string, event: any, text: string, session: any, mode: string, judged: any, extra: Record<string, unknown>) => ({
@@ -561,19 +579,19 @@ export default Plugin.define({
           // previous one gets its closing row here (else it has no outcome row at all)
           if (busyNow && judged.prev && !known) ledger({ at: "outcome", id: judged.prev.id, sessionID, route: judged.prev.route, end: "superseded", by: id, wallMs: started - judged.prev.ts })
           const pick = await targetFor(judged.route)
-          const fits = !pick || core.fitsWeak({ size: size.get(sessionID), window: (await models()).get(pick.split("#")[0])?.window })
+          const fits = !pick || core.fitsResponse({ size: size.get(sessionID), window: (await models()).get(pick.split("#")[0])?.window })
           const how = fits ? core.reach({ target: pick, current, home: homeModel }) : null
           const step = core.plan({ mode: cfg.mode, route: judged.route, agent, busy: busyNow, how, owned: isOwned, homeAgent })
           let route = step.route, note = !fits && step.note === "no-weak-route" ? "weak-window" : step.note ?? null, applied = true
           // This message is steered into a running weak turn that has not answered yet: its text travels with this one
           // (label `carry` → a tail line in every strong request, see gate-core `carryMessages`), so no question is lost.
           // A queued message waits for the running turn to end, so nothing is carried for it.
-          const cut = busyNow && !known && event.delivery === "steer" ? weak.get(sessionID) : undefined
+          const cut = busyNow && !known && event.delivery === "steer" ? response.get(sessionID) : undefined
           if (cut && judged.prev?.id === cut.id && judged.prev.text) {
             judged.carry = String(judged.prev.text).slice(0, core.DEFAULTS.carryChars)
             ledger({ at: "carry", id, sessionID, from: judged.prev.id, chars: judged.carry.length })
           }
-          weak.delete(sessionID) // every admitted message owns the next request
+          response.delete(sessionID) // every admitted message owns the next request
           for (const action of step.actions) {
             try {
               if (action === "restore") {
@@ -587,18 +605,18 @@ export default Plugin.define({
                 owned.set(sessionID, { weak: pick!, back: isOwned ? own!.back : isHomed || current !== modelKey(session.model) ? null : session.model ?? null }); saveOwned(sessionID)
                 ledger({ at: "switch", id, sessionID, model: pick, from: current })
               } else if (action === "weak") {
-                weak.set(sessionID, { id, at: Date.now(), role: "response", pick: pick!, how: how!, model: how === "override" ? undefined : pick }); cap(weak)
+                response.set(sessionID, { id, at: Date.now(), role: "response", pick: pick!, how: how!, model: how === "override" ? undefined : pick }); cap(response)
               }
             } catch (error) {
               // a failed switch never blocks admission: the message runs on whatever the session is on, as a normal (harness) turn
               applied = false; note = `${action}-failed: ${String(error).slice(0, 160)}`
               route = core.HARNESS
-              weak.delete(sessionID)
+              response.delete(sessionID)
               break
             }
           }
           // authorship mark of the reply to this message, fixed now and stored with the message (see gate-core `markMessages`)
-          const by = route === core.WEAK ? pick! : await homeFull()
+          const by = route === core.RESPONSE ? pick! : await homeFull()
           const directory = session?.location?.directory, loopWord = core.loopCommandOf(text)
           if (loopWord === "goal" || loopWord === "resume") direct(sessionID, directory, true, `/loop ${loopWord}`)
           else if (loopWord === "clear") direct(sessionID, directory, false, "/loop clear")
@@ -612,7 +630,7 @@ export default Plugin.define({
             const title = (await ctx.session.get({ sessionID: director }).catch(() => undefined))?.title
             elsewhere = { id: director, ...(typeof title === "string" && title.trim() ? { title: title.replace(/[\[\]\n\r`]/g, " ").trim().slice(0, 60) } : {}) }
           }
-          const turn = weak.get(sessionID)
+          const turn = response.get(sessionID)
           if (turn) { turn.mark = mark; turn.part = part }
           const label = { id, route, conf: judged.conf, source: judged.source, mode: cfg.mode, mark, ...(judged.cat ? { cat: judged.cat } : {}), ...(judged.carry && route === core.HARNESS ? { carry: judged.carry } : {}), ...(elsewhere ? { director: elsewhere } : {}) }
           try { event.metadata = { ...event.metadata, gate: label } } catch {}
@@ -678,15 +696,16 @@ export default Plugin.define({
           // strong request: the exact line of rule 5, so the model copies it instead of deriving a name. One constant
           // system part per answering model → the cached prefix is the same on every strong turn.
           if (cfg.mode === "enforce" && Array.isArray(event.system) && event.model?.id) {
-            const strongKey = `${event.model.providerID}/${event.model.id}`, strongName = await nameOf(strongKey)
+            const depthKey = `${event.model.providerID}/${event.model.id}`, depthName = await nameOf(depthKey)
             // the picker entry `<provider>/auto` is not a model: it runs the model of the orchestrator row, and consent
             // is bound to that model (seen live: the label said `Глубина · Fable 5.2`, the rule-5 line plain `Fable 5.2`)
-            const signKey = isAuto(strongKey) ? (await homeKey()) ?? strongKey : strongKey
-            const deep = partOf("deep", signKey, isAuto(strongKey) ? await nameOf(signKey) : strongName)
+            const signKey = isAuto(depthKey) ? (await homeKey()) ?? depthKey : depthKey
+            const deep = partOf("deep", signKey, isAuto(depthKey) ? await nameOf(signKey) : depthName)
             // a named charter and a strong model that is not on it: said once per model in the decision log
-            if (!deep && esterState().named && !esterSeen.has(`unsigned ${strongKey}`)) { esterSeen.add(`unsigned ${strongKey}`); ledger({ at: "ester-unsigned", role: "deep", model: strongKey, asked: signKey, name: strongName, signed: Object.keys(esterState().signed ?? {}) }) }
-            const line = core.markLine("deep", strongName, "", deep)
-            event.system.push({ type: "text", text: core.STRONG_MARK_RULE(line) + (deep ? `\n\n${core.esterBlock(esterState(), "deep")} ${core.esterStrongNote(esterState())}` : "") })
+            if (!deep && esterState().named && !esterSeen.has(`unsigned ${depthKey}`)) { esterSeen.add(`unsigned ${depthKey}`); ledger({ at: "ester-unsigned", role: "deep", model: depthKey, asked: signKey, name: depthName, signed: Object.keys(esterState().signed ?? {}) }) }
+            const line = core.markLine("deep", depthName, "", deep)
+            if (deep) core.esterMessages(event.messages, esterState()) // the charter's paragraph, by the road that reaches every provider
+            event.system.push({ type: "text", text: core.DEPTH_MARK_RULE(line) + (deep ? `\n\n${core.esterBlock(esterState(), "deep")} ${core.esterDepthNote(esterState())}` : "") })
             // in a loop the line also says where the loop stands NOW: handed over at the end of the human message
             const dir = last.get(event.sessionID)?.dir ?? (await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined))?.location?.directory
             core.markTailMessages(event.messages, line + loopSuffixOf(event.sessionID, dir), deep)
@@ -709,22 +728,23 @@ export default Plugin.define({
         const over = cfg.weakRead && step > cfg.weakSteps
         if (over && !capped.has(turn.id)) { capped.add(turn.id); cap(capped as any); ledger({ at: "weak-cap", id: turn.id, sessionID: event.sessionID, steps: step - 1 }) }
         if (event.tools && typeof event.tools === "object") {
-          for (const name of Object.keys(event.tools)) if (!cfg.weakRead || over || !core.WEAK_TOOLS.includes(name)) delete event.tools[name]
+          for (const name of Object.keys(event.tools)) if (!cfg.weakRead || over || !core.RESPONSE_TOOLS.includes(name)) delete event.tools[name]
           if (cfg.weakRead && step === 1) ledger({ at: "weak-tools", id: turn.id, sessionID: event.sessionID, tools: Object.keys(event.tools) })
         }
         if (Array.isArray(event.system) && event.system.length) {
           const first = event.system.find((part: any) => part?.type === "text") ?? event.system[0]
           const keep = (first?.metadata?.experimental?.instructions ?? []).filter((item: any) => /^core\/(date|environment)$/.test(item?.key ?? "")).map((item: any) => String(item.text ?? ""))
-          event.system.splice(0, event.system.length, { ...first, text: [...(turn.part ? [core.esterBlock(esterState(), "response")] : []), core.weakPrompt(String(turn.pick ?? "").split("/")[0], { read: cfg.weakRead }), ...(turn.mark ? [core.WEAK_MARK_RULE(turn.mark)] : []), ...keep].join("\n\n") })
+          event.system.splice(0, event.system.length, { ...first, text: [...(turn.part ? [core.esterBlock(esterState(), "response")] : []), core.responsePrompt(String(turn.pick ?? "").split("/")[0], { read: cfg.weakRead }), ...(turn.mark ? [core.RESPONSE_MARK_RULE(turn.mark)] : []), ...keep].join("\n\n") })
         }
         // Some providers build the system prompt themselves and ignore this hook's `system` (seen live: `claude-agent`
         // — a weak Haiku turn still read the whole orchestrator prompt). The same rule therefore also rides at the end
         // of the human message of THIS request (request only: stored history and later requests never carry it).
         const messages = event.messages
+        if (turn.part) core.esterMessages(messages, esterState()) // the same text as in a long request, same place
         for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
           const message = messages[index]
           if (message?.role !== "user") continue
-          const tail = { type: "text", text: core.WEAK_TAIL(turn.mark, { read: cfg.weakRead, capped: over }) }
+          const tail = { type: "text", text: core.RESPONSE_TAIL(turn.mark, { read: cfg.weakRead, capped: over }) }
           messages[index] = { ...message, content: typeof message.content === "string" ? [{ type: "text", text: message.content }, tail] : [...(message.content ?? []), tail] }
           break
         }
@@ -807,8 +827,8 @@ export default Plugin.define({
         }
         if (last.get(sessionID)?.id !== decision.id) return // the human already wrote something else
         escalated.add(decision.id); cap(escalated as any)
-        ledger({ at: "escalate", id: decision.id, sessionID, from: core.WEAK, to: core.HARNESS, cause: failed ? "weak-failed" : denied ? "weak-loop" : overCap ? "weak-cap" : "weak-asked" })
-        misroute({ signal: failed ? "weak-failed" : denied ? "weak-loop" : overCap ? "weak-cap" : "weak-escalated", sessionID, decision: decision.id, route: core.WEAK, corrected: core.HARNESS, text: cfg.logText ? decision.text.slice(0, 4000) : undefined })
+        ledger({ at: "escalate", id: decision.id, sessionID, from: core.RESPONSE, to: core.HARNESS, cause: failed ? "weak-failed" : denied ? "weak-loop" : overCap ? "weak-cap" : "weak-asked" })
+        misroute({ signal: failed ? "weak-failed" : denied ? "weak-loop" : overCap ? "weak-cap" : "weak-escalated", sessionID, decision: decision.id, route: core.RESPONSE, corrected: core.HARNESS, text: cfg.logText ? decision.text.slice(0, 4000) : undefined })
         overrides.set(sessionID, Date.now())
         await ctx.session.prompt({ sessionID, text: decision.text, metadata: { gateOverride: "strong", gateEscalated: decision.id } })
       } catch (error) { overrides.delete(sessionID); ledger({ at: "escalate.error", id: decision.id, sessionID, error: String(error).slice(0, 160) }) }
@@ -828,9 +848,9 @@ export default Plugin.define({
       if (decision) ledger({ at: "outcome", id: decision.id, sessionID, route: decision.route, end: type.slice("session.execution.".length), wallMs: Date.now() - decision.ts })
       // a weak message admitted after this event was created owns the session now
       const created = typeof event.created === "number" ? event.created : Date.now()
-      if ((weak.get(sessionID)?.at ?? Infinity) <= created) weak.delete(sessionID)
+      if ((response.get(sessionID)?.at ?? Infinity) <= created) response.delete(sessionID)
       if (decision && cfg.mode === "enforce") void measure(sessionID)
-      if (decision && cfg.mode === "enforce" && decision.route === core.WEAK && (type.endsWith(".succeeded") || type.endsWith(".failed"))) void escalate(sessionID, decision, type.endsWith(".failed"))
+      if (decision && cfg.mode === "enforce" && decision.route === core.RESPONSE && (type.endsWith(".succeeded") || type.endsWith(".failed"))) void escalate(sessionID, decision, type.endsWith(".failed"))
     }
     // The stream ending while the plugin lives = no busy map, no outcome rows, no escalation: subscribe again, after a
     // pause that doubles up to `resubscribeMaxMs` and starts over once an event arrives. The busy map is kept as it was

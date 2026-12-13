@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { rig, core, sleep, STRONG } from "./gate-rig.mjs"
+import { rig, core, sleep, DEPTH } from "./gate-rig.mjs"
 
 test("/strong: re-submits the previous message as a harness turn, override consumed once, misroute row written", async () => {
   const gate = await rig({})
@@ -39,7 +39,7 @@ test("/strong <text>: the command's own text wins", async () => {
 })
 
 test("/strong after a restart reads the previous human text from the transcript; nothing to redo → no prompt", async () => {
-  const gate = await rig({ history: [{ type: "user", text: "что такое mutex?" }, { type: "assistant", agent: "auto", model: STRONG }] })
+  const gate = await rig({ history: [{ type: "user", text: "что такое mutex?" }, { type: "assistant", agent: "auto", model: DEPTH }] })
   await gate.commands.get("strong").execute({ sessionID: "human", prompt: {} })
   assert.equal(gate.calls.prompts[0].text, "что такое mutex?")
   gate.stop()
@@ -78,10 +78,10 @@ test("auto-escalation: a weak reply whose last line is the marker `[[deeper]]` r
     ["Я не могу прочитать README.md: инструментов нет.\n\n[[deeper]]\n\nОтклик · Haiku 5.5", true], ["[[deeper]]\nно сначала отвечу сам: 4", false],
     ["I can't read the file here.\n\n[[deeper]]\n\nОтклик · Haiku 5.5", true], // any language around the marker
     ["передаю оркестратору", false], ["Передаю оркестратору.\n\nОтклик · Haiku 5.5", false], ["I am handing this over to the orchestrator.", false]]) assert.equal(core.isEscalation(text), yes, text)
-  for (const prompt of [core.WEAK_PROMPT, core.WEAK_PROMPT_READ, core.WEAK_TAIL("Отклик · X"), core.WEAK_TAIL("Отклик · X", { read: true }), core.WEAK_TAIL("Отклик · X", { capped: true }), core.AUTO_AGENT_RULE, core.AUTO_AGENT_RULE_READ])
+  for (const prompt of [core.RESPONSE_PROMPT, core.RESPONSE_PROMPT_READ, core.RESPONSE_TAIL("Отклик · X"), core.RESPONSE_TAIL("Отклик · X", { read: true }), core.RESPONSE_TAIL("Отклик · X", { capped: true }), core.AUTO_AGENT_RULE, core.AUTO_AGENT_RULE_READ])
     assert.doesNotMatch(prompt, /передаю оркестратору/)
-  assert.match(core.WEAK_PROMPT, /you have NO tools[\s\S]*reply with exactly this one line and nothing else: `\[\[deeper\]\]`/)
-  assert.doesNotMatch(core.WEAK_PROMPT, /\/strong/) // the human is never asked to re-send by hand
+  assert.match(core.RESPONSE_PROMPT, /you have NO tools[\s\S]*reply with exactly this one line and nothing else: `\[\[deeper\]\]`/)
+  assert.doesNotMatch(core.RESPONSE_PROMPT, /\/strong/) // the human is never asked to re-send by hand
   // misrouted: the classifier called a message that needs the project light; the weak model answers with the escalation line
   const history = [{ type: "user", content: [{ type: "text", text: "что такое mutex?" }] }, { type: "assistant", content: [{ type: "text", text: "[[deeper]]\n\nОтклик · haiku" }] }]
   const gate = await rig({ history })
@@ -130,13 +130,13 @@ test("prompts are provider-agnostic: no Claude wording for a non-Claude row; the
   const { readFileSync } = await import("node:fs")
   const agnostic = /claude|anthropic|\bCLI\b|haiku|fable|sonnet/i
   for (const provider of ["commandcode", "opencode-go", "openai", ""]) {
-    assert.equal(core.weakPrompt(provider), core.WEAK_PROMPT)
-    assert.doesNotMatch(core.weakPrompt(provider), agnostic)
+    assert.equal(core.responsePrompt(provider), core.RESPONSE_PROMPT)
+    assert.doesNotMatch(core.responsePrompt(provider), agnostic)
   }
-  assert.match(core.WEAK_PROMPT, /Any earlier system text that describes file or shell tools describes what the orchestrator's turns can do, not this turn/)
-  for (const text of [core.WEAK_TAIL("Отклик · X"), core.WEAK_TAIL(""), core.WEAK_MARK_RULE("Отклик · X"), core.AUTO_AGENT_RULE, core.AUTO_AGENT_DESCRIPTION, core.markLine("response", "X", "", "Отклик"), core.markLine("deep", "Y", "", "Замысел"),
+  assert.match(core.RESPONSE_PROMPT, /Any earlier system text that describes file or shell tools describes what the orchestrator's turns can do, not this turn/)
+  for (const text of [core.RESPONSE_TAIL("Отклик · X"), core.RESPONSE_TAIL(""), core.RESPONSE_MARK_RULE("Отклик · X"), core.AUTO_AGENT_RULE, core.AUTO_AGENT_DESCRIPTION, core.markLine("response", "X", "", "Отклик"), core.markLine("deep", "Y", "", "Замысел"),
     readFileSync(new URL("../agents/orchestrate.md", import.meta.url), "utf8")]) assert.doesNotMatch(text, agnostic)
   assert.deepEqual(Object.keys(core.PROVIDER_ADDENDUM), ["claude-agent"])
-  assert.equal(core.weakPrompt("claude-agent"), `${core.WEAK_PROMPT}\n\n${core.PROVIDER_ADDENDUM["claude-agent"]}`)
+  assert.equal(core.responsePrompt("claude-agent"), `${core.RESPONSE_PROMPT}\n\n${core.PROVIDER_ADDENDUM["claude-agent"]}`)
   assert.equal(core.markLine("response", "DeepSeek V4.1 Flash", "", "Отклик"), "Отклик · DeepSeek V4.1 Flash")
 })

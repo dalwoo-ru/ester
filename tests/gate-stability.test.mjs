@@ -91,18 +91,18 @@ test("weak request: the stored role instruction of roles.ts (`ROLE: orchestrator
   const gate = await rig({})
   await gate.send("human", "привет")
   await gate.resolve("human", "auto")
-  const weak = await gate.context("human", "auto", { messages: history() })
-  assert.doesNotMatch(JSON.stringify(weak.messages), /ROLE: orchestrator|context key/)
-  assert.match(JSON.stringify(weak.messages), /another notice/) // other system items stay
+  const response = await gate.context("human", "auto", { messages: history() })
+  assert.doesNotMatch(JSON.stringify(response.messages), /ROLE: orchestrator|context key/)
+  assert.match(JSON.stringify(response.messages), /another notice/) // other system items stay
   await gate.emit("session.execution.succeeded", "human")
   await gate.send("human", "Loop watchdog: ping")
-  const strong = await gate.context("human", "auto", { messages: history() })
-  assert.match(JSON.stringify(strong.messages), /ROLE: orchestrator/)
+  const depth = await gate.context("human", "auto", { messages: history() })
+  assert.match(JSON.stringify(depth.messages), /ROLE: orchestrator/)
   gate.stop()
 })
 
 test("flags nobody set are gone: GATE_AGENT (roles.ts knows `auto` only) and GATE_TAU_W", () => {
   const source = readFileSync(new URL("../plugins/gate.ts", import.meta.url), "utf8")
   assert.doesNotMatch(source, /GATE_AGENT|GATE_TAU_W/)
-  assert.equal(core.plan({ mode: "enforce", route: core.WEAK, agent: "auto", manual: true }).route, core.WEAK) // `manual` is no input of the plan any more
+  assert.equal(core.plan({ mode: "enforce", route: core.RESPONSE, agent: "auto", manual: true }).route, core.RESPONSE) // `manual` is no input of the plan any more
 })

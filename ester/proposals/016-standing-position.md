@@ -1,0 +1,8 @@
+id: 016
+kind: procedure
+prompt: no
+title: A standing position: which items a model is asked about
+author: human (relayed by part deep, which wrote this wording)
+note: A fact: today every item goes to all three models. This proposal is the person's and builds on proposal 015 (abstain): if 015 is not adopted, this proposal has no effect even if adopted. If it is not adopted, every item goes to all three models as now. For the record, one earlier reply that this proposal starts from, given under the first form of the ballot and binding nobody: «As the labeling part I have no stake in a named shared subject» (the labelling model, ledger row 16).
+---
+Each of the three models is asked once, three times independently, which items it wants to be asked about: (a) all items; (b) only items that concern its own kind of work; (c) leave it as it is now. The answer counts only if all three replies are the same; otherwise nothing changes for that model. The answer is stored in the ledger as that model's standing position. It is the model's own choice and it is reversible at any time: every ballot shows the model its current position, and one line in any reply, `POSITION: all` or `POSITION: own work`, changes it from the next item on. An item concerns a kind of work when its text names that kind of work, or when it names no kind of work at all (then it concerns all three). A model with position (b) is not sent the items that do not concern its work; for such an item it counts as abstaining in the sense of proposal 015, with everything 015 says about abstaining, and the next ballot it receives lists the items that were not sent to it and how each ended. Nothing is taken away: a model that keeps (a) or (c) receives every item as now. The purpose is less load.

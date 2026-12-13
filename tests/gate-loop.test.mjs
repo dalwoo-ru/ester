@@ -22,8 +22,8 @@ test("the classifier gets one bit: loop=1 when the session's project has loop/ a
     assert.match(prompts[0], new RegExp(` loop=${bit}\\nMessage:`), kind)
     // also with no loop/ folder at all: nothing in the project gates the loop
     assert.deepEqual([event.metadata.gate.route, event.metadata.gate.cat, gate.decisions()[0].reasons.includes("category:control")], [core.HARNESS, "control", true], kind)
-    const strong = await gate.context("human", "auto", { messages: [{ role: "user", content: [{ type: "text", text: "go" }], metadata: event.metadata }] })
-    assert.match(JSON.stringify(strong.messages), /\[gate: control conf=hi\]/)
+    const depth = await gate.context("human", "auto", { messages: [{ role: "user", content: [{ type: "text", text: "go" }], metadata: event.metadata }] })
+    assert.match(JSON.stringify(depth.messages), /\[gate: control conf=hi\]/)
     gate.stop()
   }
 })
@@ -32,7 +32,7 @@ test("a light question while a loop is active is still answered by the weak mode
   const sessions = () => ({ human: { agent: "auto", location: { directory: project("active") } } })
   const gate = await rig({ sessions: sessions(), classifier: () => "k=q d=e rw=0 c=0.95" })
   await gate.turn("human", "что такое mutex?")
-  assert.equal(gate.decisions()[0].route, core.WEAK)
+  assert.equal(gate.decisions()[0].route, core.RESPONSE)
   gate.stop()
   const silent = await rig({ sessions: sessions(), classifier: () => new Promise(() => {}) })
   await silent.turn("human", "status")
@@ -55,11 +55,11 @@ test("a weak turn refused a look into loop/** is handed to the orchestrator when
   assert.equal(gate.misroutes().at(-1).signal, "weak-loop")
   gate.stop()
   // a strong turn: the global is no weak turn's business
-  const strong = await rig({})
-  await strong.send("human", "Loop watchdog: ping")
+  const depth = await rig({})
+  await depth.send("human", "Loop watchdog: ping")
   globalThis.__gateWeakLoopDenied("human", "read")
-  assert.equal(strong.ledger().filter(row => row.at === "weak-loop").length, 0)
-  strong.stop()
+  assert.equal(depth.ledger().filter(row => row.at === "weak-loop").length, 0)
+  depth.stop()
 })
 
 // ---------- loop state in the mark line; /loop commands ----------
@@ -110,13 +110,13 @@ test("mark line, pure part: stage = first open line of the earliest unfinished c
   assert.equal(core.markTailMessages(named, O, "Замысел"), 2)
   assert.deepEqual(tailOf(named[2]), [core.markTail(O)])
   assert.equal(core.markTailMessages([user("a", { route: core.HARNESS, mark: "Fable 5.2" })], "Fable 5.2", "Замысел"), 0)
-  for (const rule of [core.AUTO_AGENT_RULE, core.AUTO_AGENT_RULE_READ, core.STRONG_MARK_RULE(O), core.WEAK_TAIL(E), core.WEAK_TAIL(E, { read: true }), core.WEAK_PROMPT, core.WEAK_PROMPT_READ]) assert.doesNotMatch(rule, /STATUS:/) // the status line is gone: the mark is the only fixed last line
+  for (const rule of [core.AUTO_AGENT_RULE, core.AUTO_AGENT_RULE_READ, core.DEPTH_MARK_RULE(O), core.RESPONSE_TAIL(E), core.RESPONSE_TAIL(E, { read: true }), core.RESPONSE_PROMPT, core.RESPONSE_PROMPT_READ]) assert.doesNotMatch(rule, /STATUS:/) // the status line is gone: the mark is the only fixed last line
   assert.match(core.AUTO_AGENT_RULE, /as the very last line, nothing after it;[^\n]*`… · In Loop · C<cycle> · Stage <n>: <name>` or `… · In Loop · Paused`[^\n]*copy it/)
 })
 
 test("mark line, plugin: plain / In Loop · C<cycle> · Stage / In Loop · Paused on both routes, read from the loop files of the session's project", async () => {
   const catalog = [{ providerID: "claude-agent", id: "haiku", name: "Haiku 4.5", limit: { context: 150000 } }, { providerID: "claude-agent", id: "claude-fable-5-2[1m]", name: "Fable 5.2", limit: { context: 300000 } }]
-  const strongModel = { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }
+  const depthModel = { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }
   for (const [kind, suffix] of [["none", ""], ["stage", " · In Loop · C3 · Stage 4: Run"], ["paused", " · In Loop · Paused"], ["closed", " · In Loop · Between cycles"]]) {
     const directory = loopProject(kind)
     const gate = await rig({ catalog, sessions: { human: { agent: "auto", location: { directory } } }, classifier: prompt => /mutex/.test(prompt) ? "k=q d=e rw=0 c=0.95" : "k=t d=h rw=1 c=0.95" })
@@ -125,20 +125,20 @@ test("mark line, plugin: plain / In Loop · C<cycle> · Stage / In Loop · Pause
     const light = await gate.send("human", "что такое mutex?")
     assert.equal(light.metadata.gate.mark, E + suffix, kind)
     await gate.emit("session.execution.started", "human"); await gate.resolve("human", "auto")
-    const weak = await gate.context("human", "auto", { messages: [user("что такое mutex?", light.metadata.gate)] })
-    assert.ok(weak.messages.at(-1).content.at(-1).text.endsWith(`Last line of the reply, exactly: \`${E + suffix}\`]`), kind)
+    const response = await gate.context("human", "auto", { messages: [user("что такое mutex?", light.metadata.gate)] })
+    assert.ok(response.messages.at(-1).content.at(-1).text.endsWith(`Last line of the reply, exactly: \`${E + suffix}\`]`), kind)
     await gate.emit("session.execution.succeeded", "human")
     // strong route: label at admission, live line at the end of the human message (never in the system prompt)
     const hard = await gate.send("human", "почини тест")
     assert.equal(hard.metadata.gate.mark, O + suffix, kind)
     const history = () => [user("что такое mutex?", light.metadata.gate), reply(`замок\n\n${E + suffix}`), user("почини тест", hard.metadata.gate)]
-    const strong = await gate.context("human", "auto", { model: strongModel, messages: history() })
-    assert.deepEqual(tailOf(strong.messages[2]), [core.markTail(O + suffix)], kind) // no loop: the line with the name of the work is handed over all the same
-    assert.ok(strong.system.at(-1).text.startsWith(core.STRONG_MARK_RULE(O)), kind) // the system part stays one constant per model
-    assert.deepEqual(tailOf(strong.messages[0]), [], kind)                    // a weak message gets no orchestrator line
+    const depth = await gate.context("human", "auto", { model: depthModel, messages: history() })
+    assert.deepEqual(tailOf(depth.messages[2]), [core.markTail(O + suffix)], kind) // no loop: the line with the name of the work is handed over all the same
+    assert.ok(depth.system.at(-1).text.startsWith(core.DEPTH_MARK_RULE(O)), kind) // the system part stays one constant per model
+    assert.deepEqual(tailOf(depth.messages[0]), [], kind)                    // a weak message gets no orchestrator line
     if (kind === "stage") { // the state changes inside the turn (the orchestrator paused the loop): the next request hands over the new line
       writeFileSync(join(directory, "loop", "STOP"), "x\n")
-      const later = await gate.context("human", "auto", { model: strongModel, messages: history() })
+      const later = await gate.context("human", "auto", { model: depthModel, messages: history() })
       assert.deepEqual(tailOf(later.messages[2]), [core.markTail(`${O} · In Loop · Paused`)])
     }
     gate.stop()
@@ -147,13 +147,13 @@ test("mark line, plugin: plain / In Loop · C<cycle> · Stage / In Loop · Pause
 
 test("loop part of the mark is session-scoped: only the session that directs the loop shows it, from /loop <text> | resume | `loop` go until /loop clear; the binding survives a restart", async () => {
   const catalog = [{ providerID: "claude-agent", id: "haiku", name: "Haiku 4.5", limit: { context: 150000 } }, { providerID: "claude-agent", id: "claude-fable-5-2[1m]", name: "Fable 5.2", limit: { context: 300000 } }]
-  const strongModel = { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }
+  const depthModel = { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }
   const directory = loopProject("paused") // a loop with an old loop/STOP, started in no session the gate knows
   const sessions = () => ({ human: { agent: "auto", location: { directory } }, other: { agent: "auto", title: "Chat [B]", location: { directory } } })
-  const classifier = prompt => /Message:\nчто с лупом/.test(prompt) ? "k=c d=h rw=0 c=0.95" : /Message:\nпривет/.test(prompt) ? "k=q d=e rw=0 c=0.95" : "k=t d=h rw=1 c=0.95"
-  let gate = await rig({ catalog, sessions: sessions(), classifier })
+  const attention = prompt => /Message:\nчто с лупом/.test(prompt) ? "k=c d=h rw=0 c=0.95" : /Message:\nпривет/.test(prompt) ? "k=q d=e rw=0 c=0.95" : "k=t d=h rw=1 c=0.95"
+  let gate = await rig({ catalog, sessions: sessions(), classifier: attention })
   const markOf = async (session, text) => (await gate.send(session, text)).metadata.gate.mark
-  const liveTail = async (session, sent) => tailOf((await gate.context(session, "auto", { model: strongModel, messages: [user("x", sent.metadata.gate)] })).messages[0])
+  const liveTail = async (session, sent) => tailOf((await gate.context(session, "auto", { model: depthModel, messages: [user("x", sent.metadata.gate)] })).messages[0])
   // 1. fresh session, old STOP: plain on both routes; looking at the loop binds nothing
   assert.equal(await markOf("human", "привет"), E)
   assert.equal(await markOf("human", "почини тест"), O)
@@ -172,7 +172,7 @@ test("loop part of the mark is session-scoped: only the session that directs the
   assert.equal(asked.metadata.gate.mark, O)
   assert.deepEqual(asked.metadata.gate.director, { id: "human" })
   assert.deepEqual(await liveTail("other", asked), [core.markTail(O)]) // no loop part; the name of the work rides here
-  const told = await gate.context("other", "auto", { model: strongModel, messages: [user("что с лупом?", asked.metadata.gate)] })
+  const told = await gate.context("other", "auto", { model: depthModel, messages: [user("что с лупом?", asked.metadata.gate)] })
   assert.match(told.messages[0].content.find(part => /^\[loop: /.test(part.text ?? ""))?.text ?? "", /^\[loop: [^\n]*directed from another session \(human\), not from this one[^\n]*say which session directs/)
   assert.equal((await gate.send("other", "почини тест")).metadata.gate.director, undefined) // not about the loop: no line
   assert.equal((await gate.send("human", "что с лупом?")).metadata.gate.director, undefined) // the director itself: no line
@@ -182,7 +182,7 @@ test("loop part of the mark is session-scoped: only the session that directs the
   assert.equal(await markOf("other", "почини тест"), O)
   // restart: the binding is on disk
   gate.stop()
-  gate = await rig({ catalog, sessions: sessions(), classifier, dir: gate.dir })
+  gate = await rig({ catalog, sessions: sessions(), classifier: attention, dir: gate.dir })
   assert.equal(await markOf("human", "привет"), `${E} · In Loop · Paused`)
   assert.equal(await markOf("other", "привет"), E)
   // /loop clear from a session that does not direct changes nothing; from the director → plain at once and after
@@ -193,7 +193,7 @@ test("loop part of the mark is session-scoped: only the session that directs the
   assert.deepEqual(await liveTail("human", cleared), [core.markTail(O)]) // the plain line, with the name of the work
   // … but with the earlier replies of the dialogue in view (they end in a loop part) the plain line is handed over, or the model copies the old ending
   const dialogue = [user("/loop pause", { route: core.HARNESS, mark: `${O} · In Loop · C3 · Stage 4: Run` }), reply(`пауза\n\n${O} · In Loop · Paused`), user("/loop clear", cleared.metadata.gate)]
-  const after = await gate.context("human", "auto", { model: strongModel, messages: dialogue })
+  const after = await gate.context("human", "auto", { model: depthModel, messages: dialogue })
   assert.deepEqual(after.messages.map(message => message.role === "user" ? tailOf(message) : null), [[core.markTail(`${O} · In Loop · Paused`)], null, [core.markTail(O)]])
   assert.equal(await markOf("human", "привет"), E)
   // a tool call that starts or advances the loop binds (plain-language start); the last one to do so directs

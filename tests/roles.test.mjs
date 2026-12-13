@@ -1322,9 +1322,9 @@ test("c25 weak turn with file reading (GATE_WEAK_READ): read-only actions pass, 
     assert.notEqual(await permission("auto", "read", ["loop/STATUS.md"]), "deny")
     globalThis.__gateRole = () => "weak"; delete globalThis.__gateWeakTools; delete globalThis.__gateWeakLoopDenied
     // the tool list of a weak request is cut in gate.ts only: roles.ts leaves it as it got it
-    const weakContext = { sessionID: "test", agent: "auto", system: [{ type: "text", text: "x" }], messages: [], tools: { read: {}, edit: {} } }
-    await events.get("context")(weakContext)
-    assert.deepEqual(Object.keys(weakContext.tools), ["read", "edit"])
+    const responseContext = { sessionID: "test", agent: "auto", system: [{ type: "text", text: "x" }], messages: [], tools: { read: {}, edit: {} } }
+    await events.get("context")(responseContext)
+    assert.deepEqual(Object.keys(responseContext.tools), ["read", "edit"])
     // grep walks the tree on its own: lines of secret files are cut out of the result of a weak turn
     globalThis.__gateRole = () => "weak"; globalThis.__gateWeakTools = new Set(["read", "grep", "glob", "list"])
     const row = (path, text) => ({ entry: { path, type: "file" }, line: 1, offset: 0, text: `${text}\n`, submatches: [] })

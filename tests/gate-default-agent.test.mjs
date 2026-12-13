@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
-import { rig, WEAK_MODEL } from "./gate-rig.mjs"
+import { rig, RESPONSE_MODEL } from "./gate-rig.mjs"
 
 // Regression (manual trial 2026-12-12): a session created without an agent (desktop app, TUI, `opencode run` with no
 // --agent) has `agent` and `model` EMPTY and runs the config defaults. The gate read the empty agent as a hand-picked
@@ -26,7 +26,7 @@ test("agent-less session + GATE_DEFAULT_AGENT=auto: the gate decides (weak / str
 test("agent-less session: the weak turn leaves no agent and no model on the session (trial bug B: restore wrote a durable model the desktop could not resolve)", async () => {
   const gate = await rig({ sessions: agentless(), defaultAgent: "auto" })
   const { during, after } = await gate.turn("human", "что такое mutex?")
-  assert.deepEqual(during.requestModel, WEAK_MODEL)
+  assert.deepEqual(during.requestModel, RESPONSE_MODEL)
   assert.deepEqual(after, {})
   assert.deepEqual(gate.calls.switchAgent, [])
   assert.deepEqual(gate.calls.switchModel, [])

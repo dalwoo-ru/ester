@@ -63,7 +63,7 @@ export const verifyChain = (rows) => {
 
 // ---------- proposals ----------
 // A proposal file: header lines `key: value`, a line `---`, then the text. Keys: id, kind, title, author, and by kind:
-// value (name) | attention, response, deep (parts) | field, options (`a | b | c`) (choice) | prompt (yes|no), note.
+// value (name) | attention, response, deep and optionally value: all names in one decision (parts) | field, options (`a | b | c`) (choice) | prompt (yes|no), note.
 export const parseProposal = (source) => {
   const cut = source.indexOf("\n---\n")
   const head = cut < 0 ? source : source.slice(0, cut)
@@ -166,6 +166,10 @@ export const renderBiography = (rows) => {
 }
 const writeBiography = (dir) => { const text = renderBiography(readLedger(dir)); if (text) writeFileSync(join(dir, "biography.md"), text) }
 export const modelKey = (key) => String(key ?? "").split("#")[0]
+// The route a ballot call goes to. A Roles row may name a variant that switches the model's reasoning off (the labelling
+// row: `…#off`, for speed in routing). A ballot is not routing: it is sent to the model with its reasoning on, i.e. the
+// route id without the variant. ESTER_BALLOT_REASONING=row keeps the row's variant (how it was up to ledger row 228).
+export const ballotKey = (key, setting = process.env.ESTER_BALLOT_REASONING) => setting === "row" ? String(key ?? "") : modelKey(key)
 export const consent = (rows) => {
   const last = new Map()
   for (const row of rows) if (row.type === "consent") last.set(modelKey(row.model), row)
@@ -347,7 +351,7 @@ const previousBlock = (rows, id, round) => {
   return lines.join("\n")
 }
 const blankText = (dir, rows) => readFileSync(join(dir, adopted(rows).blank ? "blank.md" : "bootstrap-blank.md"), "utf8")
-const setOf = (proposal, choice) => proposal.kind === "name" ? { name: proposal.value } : proposal.kind === "parts" ? Object.fromEntries(["attention", "response", "deep"].filter(key => proposal[key]).map(key => [key, proposal[key]])) : proposal.kind === "choice" ? { [proposal.field]: clean(choice) } : undefined
+const setOf = (proposal, choice) => proposal.kind === "name" ? { name: proposal.value } : proposal.kind === "parts" ? { ...(proposal.value ? { name: proposal.value } : {}), ...Object.fromEntries(["attention", "response", "deep"].filter(key => proposal[key]).map(key => [key, proposal[key]])) } : proposal.kind === "choice" ? { [proposal.field]: clean(choice) } : undefined
 const writeCharter = (dir, now) => {
   const rows = readLedger(dir)
   const text = renderCharter(rows)

@@ -6,9 +6,9 @@ import { createHash } from "node:crypto"
 // Route values as written to labels and ledgers: `direct` (the quick answer) and `deep` (the long work). Until
 // 2026-12-13 they were written `weak-direct` and `harness`: stored labels and old ledger rows are mapped on read
 // (`normRoute`), never rewritten. The constant names WEAK / HARNESS are code identifiers and stay.
-export const WEAK = "direct"
+export const RESPONSE = "direct"
 export const HARNESS = "deep"
-const ROUTE_OLD = { "weak-direct": WEAK, harness: HARNESS }
+const ROUTE_OLD = { "weak-direct": RESPONSE, harness: HARNESS }
 export const normRoute = (route) => ROUTE_OLD[route] ?? route
 // Role values in ledgers = part ids: attention (the classifier), response (the quick answer), deep (the long work).
 // Before: `explore` / `orchestrator` / `weak` (those stay the ids of the Settings → Roles rows, which are not renamed).
@@ -18,7 +18,7 @@ export const normRow = (row) => row && typeof row === "object" ? { ...row, ...(r
 // stored labels of a request, old values mapped in place (the request copy only; nothing stored is rewritten)
 export const normLabels = (messages) => { for (const message of messages ?? []) { const gate = message?.metadata?.gate; if (gate && ROUTE_OLD[gate.route]) gate.route = ROUTE_OLD[gate.route] } return messages }
 // the classifier reads `prev_route=` in its prompt: the values it was measured with are kept there byte for byte
-const ROUTE_WIRE = { [WEAK]: "weak-direct", [HARNESS]: "harness" }
+const ROUTE_WIRE = { [RESPONSE]: "weak-direct", [HARNESS]: "harness" }
 export const PASS = "pass" // gate not applicable to this session (non-root, manual agent pick): nothing touched
 
 export const DEFAULTS = Object.freeze({
@@ -87,7 +87,7 @@ const TRIVIAL_ALWAYS = String.raw`(?:привет(?:ик|ствую)?|здрав
 const TRIVIAL_ACK = String.raw`(?:ок|окей|понял|поняла|понятно|ясно|хорошо|отлично|супер|круто|класс|ok|okay|got it|i see|nice|great|cool)`
 const trivialOf = words => new RegExp(String.raw`^\s*${words}(?:[\s,.!]+${words})*[\s.!)]*$`, "iu")
 const TRIVIAL = trivialOf(TRIVIAL_ALWAYS), TRIVIAL_ANY = trivialOf(String.raw`(?:${TRIVIAL_ALWAYS}|${TRIVIAL_ACK})`)
-export const WEAK_TOOLS = Object.freeze(["read", "grep", "glob", "list"])
+export const RESPONSE_TOOLS = Object.freeze(["read", "grep", "glob", "list"])
 // Words that point at project / machine / session state — the answer lives outside the message.
 const PROJECT_RU = /(?:^|[^\p{L}])(?:репо\p{L}*|проект\p{L}*|файл\p{L}*|папк\p{L}*|директори\p{L}*|каталог\p{L}*|ветк\p{L}*|коммит\p{L}*|тест(?:ы|ов|ах|ами|у|е|а)?|лог(?:и|ов|ах|е|а)?|билд\p{L}*|сборк\p{L}*|харнес\p{L}*|плагин\p{L}*|конфиг\p{L}*|диф\p{L}*|бенч\p{L}*|скрипт\p{L}*|бэклог\p{L}*|билдер\p{L}*|субагент\p{L}*|оркестратор\p{L}*|кодов\p{L}+ баз\p{L}*|отчёт\p{L}*|отчет\p{L}*)(?![\p{L}])/iu
 const PROJECT_EN = /\b(?:repo|repository|project|files?|folder|directory|branch|commits?|tests?|logs?|build|harness|plugins?|config|codebase|diff|bench|scripts?|backlog|builder|subagent|orchestrator|pull request|PR|cycle file|report)\b/i
@@ -119,13 +119,13 @@ export const features = (text, { files = [], agents = [], skills = [], prev, mes
     act: ACT_RU.test(t) || ACT_EN.test(t),
     actHard: ACT_RU.test(t) || ACT_EN_ORDER.test(t),
     // greeting / thanks / goodbye; a bare "ок" / "понял" only when it does not answer a strong turn
-    trivial: len <= 60 && !(Array.isArray(files) && files.length > 0) && (TRIVIAL.test(t) || (TRIVIAL_ANY.test(t) && (!prevRoute || prevRoute === WEAK))),
+    trivial: len <= 60 && !(Array.isArray(files) && files.length > 0) && (TRIVIAL.test(t) || (TRIVIAL_ANY.test(t) && (!prevRoute || prevRoute === RESPONSE))),
     project: PROJECT_RU.test(t) || PROJECT_EN.test(t),
     questions,
     confirm: CONFIRM.test(t),
     // short reply that leans on the previous non-weak turn: belongs to whoever answered that turn
-    followup: Boolean(prevRoute && prevRoute !== WEAK && prevRoute !== PASS && short && (CONFIRM.test(t) || ANAPHORA.test(t))),
-    negFollow: prevRoute === WEAK && len <= 200 && NEGATIVE.test(t),
+    followup: Boolean(prevRoute && prevRoute !== RESPONSE && prevRoute !== PASS && short && (CONFIRM.test(t) || ANAPHORA.test(t))),
+    negFollow: prevRoute === RESPONSE && len <= 200 && NEGATIVE.test(t),
     prevRoute: prevRoute ?? null,
   }
 }
@@ -141,7 +141,7 @@ export const hardRule = (f, env = {}) => {
   if (f.mention) return "mention"
   if (f.len > (env.maxChars ?? DEFAULTS.maxChars)) return "too-long"
   if (f.negFollow) return "negative-followup"
-  if (f.confirm && f.prevRoute && f.prevRoute !== WEAK) return "confirm-followup"
+  if (f.confirm && f.prevRoute && f.prevRoute !== RESPONSE) return "confirm-followup"
 }
 
 // Session-level applicability. PASS = the human owns this session's agent (or it is a child session): gate stays out.
@@ -155,9 +155,9 @@ export const applicable = ({ root, agent, homeAgent = DEFAULTS.homeAgent }) => {
 // files): a work verb in an order position (`rw` = 1) or, softer, a work word anywhere (`soft`: strong unless the
 // classifier is sure it is a read-only question). A link also means strong (the weak turn has no web). Without weakRead
 // the weak turn has no tools at all, so a path, a project word or any work word also means strong. No difficulty score: difficulty is the classifier's label.
-export const heuristic = (f, { weakRead = false } = {}) => {
-  const rwWhy = (weakRead ? ["url", "actHard"] : ["path", "url", "work", "project"]).filter(key => f[key]).map(key => key === "actHard" ? "act" : key)
-  const soft = Boolean(weakRead && f.act && !f.actHard) // a work word that is not in an order position
+export const heuristic = (f, { weakRead: responseRead = false } = {}) => {
+  const rwWhy = (responseRead ? ["url", "actHard"] : ["path", "url", "work", "project"]).filter(key => f[key]).map(key => key === "actHard" ? "act" : key)
+  const soft = Boolean(responseRead && f.act && !f.actHard) // a work word that is not in an order position
   return { rw: rwWhy.length ? 1 : 0, rwWhy, ...(soft ? { soft } : {}) }
 }
 
@@ -188,10 +188,10 @@ export const digest = (text, { digestChars = DEFAULTS.digestChars, head = DEFAUL
 }
 // `loopActive` = one deterministic bit (the project has loop/ and no loop/STOP): it lets the classifier read a bare
 // "go" / "status" as loop control. No extra call; it never blocks anything by itself.
-export const classifierPrompt = (text, { prevRoute = null, attach = false, weakRead = false, loopActive = false } = {}) => {
+export const attentionPrompt = (text, { prevRoute = null, attach = false, weakRead: responseRead = false, loopActive = false } = {}) => {
   const raw = (typeof text === "string" ? text : "").trim()
   const cut = digest(raw)
-  if (weakRead) return [
+  if (responseRead) return [
     "Label the user's message for routing. Do not answer it. Reply with exactly one line and nothing else:",
     "k=<q|t|p|u|c> d=<e|h> rw=<0|r|1> c=<0..1>",
     "k = what the message asks for. q = question: wants an answer or an explanation — also when the answer has to be looked up in the project's files (\"what does function X in file Y do\", \"where is Z defined\", \"what is in folder W\", \"find where V is called\"), as long as nothing is to be changed, created or run. t = task: a work order — something must be made, changed, fixed, added, deleted, written to a file, checked by running, run, committed or delegated. p = proposal: an idea, wish, problem or plan put up for discussion (\"what if\", \"should we\", \"let's think\", \"it would be nice\") — the right reply is an opinion plus a proposed solution, nothing is executed yet. u = unclear: it is not possible to tell what is wanted, or two plausible readings lead to different work. c = control: the message is about running, steering or inspecting the improvement loop (\"loop\", \"луп\", \"цикл улучшений\": its cycles, hypotheses, measurements, plan, status, inbox, watchdog, workers) or this harness itself (its agents, roles, routing, plugins): start, stop, continue, status, set up, \"запусти луп\", \"что с лупом\", \"почему отклонили гипотезу\", \"improve X until it is good\" — in any wording and any language. Context `loop=1` = a loop is active in this project: then a bare command word (go, stop, status, new, note, brief, health, дальше, стоп, статус) is c. With `loop=0` a request to start or set up a loop is still c, and a bare word is judged as an ordinary message. A question about who the assistant is or what it can do is q, not c. A mixed message takes the highest of c > t > p > q.",
@@ -223,10 +223,10 @@ export const classifierPrompt = (text, { prevRoute = null, attach = false, weakR
 // input: { f, h, verdict, fail, hard, cfg } → { route, source, conf, reasons }
 // fail = "timeout" | "error" | "parse" | "disabled" when the classifier gave no verdict.
 export const decide = ({ f, h, verdict, fail, hard, cfg = {} }) => {
-  const tauWeak = cfg.tauWeak ?? DEFAULTS.tauWeak
+  const tauResponse = cfg.tauWeak ?? DEFAULTS.tauWeak
   if (hard) return { route: HARNESS, source: hard === "override" ? "override" : `rule:${hard}`, conf: 1, reasons: [hard] }
   // a greeting / thanks / bare acknowledgement: weak at once, the classifier is not asked
-  if (f.trivial) return { route: WEAK, source: "rule:trivial", conf: 1, reasons: ["trivial"], cat: CATEGORY.q }
+  if (f.trivial) return { route: RESPONSE, source: "rule:trivial", conf: 1, reasons: ["trivial"], cat: CATEGORY.q }
   // The classifier ran out of its budget. A short message with no work word at all, no code, no attachment and not a
   // reply that leans on a strong turn goes to the weak model, which cannot change anything and hands over with its
   // marker when it cannot answer. Risk: a short hard or unclear message gets a shallow weak answer instead of the
@@ -234,25 +234,25 @@ export const decide = ({ f, h, verdict, fail, hard, cfg = {} }) => {
   // with no label a message that names the loop, or any message while a loop is active here, stays strong.
   // Every other failure → strong.
   if (fail === "timeout" && f.len <= DEFAULTS.timeoutWeakChars && h.rw === 0 && !f.act && !f.work && !f.code && !f.attach && !f.followup && f.questions <= 1 && !f.loopWord && !cfg.loopActive)
-    return { route: WEAK, source: "fallback:timeout-weak", conf: 0, reasons: ["timeout", "short", "no-act"], cat: null }
+    return { route: RESPONSE, source: "fallback:timeout-weak", conf: 0, reasons: ["timeout", "short", "no-act"], cat: null }
   if (fail || !verdict) return { route: HARNESS, source: `fallback:${fail ?? "no-verdict"}`, conf: 0, reasons: [fail ?? "no-verdict"] }
   const v = verdict
   const ok = v && (v.d === "e" || v.d === "h") && (v.rw === 0 || v.rw === 1 || v.rw === "r") && typeof v.c === "number" && v.c >= 0 && v.c <= 1
   if (!ok) return { route: HARNESS, source: "fallback:parse", conf: 0, reasons: ["malformed-verdict"] }
-  const strong = []
+  const depth = []
   // weakRead (GATE_WEAK_READ=1): `r` = only reading project files → the weak turn has read-only tools for it
-  if (v.rw === 1 || (v.rw === "r" && !cfg.weakRead)) strong.push("model-rw")
-  if (h.rw === 1) strong.push(`heuristic-rw:${h.rwWhy.join("+")}`)
+  if (v.rw === 1 || (v.rw === "r" && !cfg.weakRead)) depth.push("model-rw")
+  if (h.rw === 1) depth.push(`heuristic-rw:${h.rwWhy.join("+")}`)
   // soft work word: the classifier wins only when it is sure this is a question that needs no more than reading
-  else if (h.soft && !(v.k === "q" && v.rw !== 1 && v.c >= DEFAULTS.softTau)) strong.push("heuristic-soft:act")
-  if (v.k && v.k !== "q") strong.push(`category:${CATEGORY[v.k]}`) // only a question can be weak
-  if (v.d === "h") strong.push("model-d=h")
-  if (v.c < tauWeak) strong.push("low-confidence")
-  if (f.attach) strong.push("attach")
-  if (f.followup) strong.push("followup")
+  else if (h.soft && !(v.k === "q" && v.rw !== 1 && v.c >= DEFAULTS.softTau)) depth.push("heuristic-soft:act")
+  if (v.k && v.k !== "q") depth.push(`category:${CATEGORY[v.k]}`) // only a question can be weak
+  if (v.d === "h") depth.push("model-d=h")
+  if (v.c < tauResponse) depth.push("low-confidence")
+  if (f.attach) depth.push("attach")
+  if (f.followup) depth.push("followup")
   const cat = CATEGORY[v.k] ?? null
-  if (strong.length) return { route: HARNESS, source: "model", conf: v.c, reasons: strong, cat }
-  return { route: WEAK, source: "model", conf: v.c, reasons: ["easy", `rw=${v.rw}`], cat }
+  if (depth.length) return { route: HARNESS, source: "model", conf: v.c, reasons: depth, cat }
+  return { route: RESPONSE, source: "model", conf: v.c, reasons: ["easy", `rw=${v.rw}`], cat }
 }
 
 // ---------- route plan ----------
@@ -276,7 +276,7 @@ export const plan = ({ mode, route, agent, busy = false, how = "override", owned
   if (mode !== "enforce") return { route, actions: [], note: mode }
   if (agent !== homeAgent) return { route: PASS, actions: [], note: "manual-agent" }
   const back = owned ? ["restore"] : []
-  if (route !== WEAK) return { route, actions: back }
+  if (route !== RESPONSE) return { route, actions: back }
   if (!how) return { route: HARNESS, actions: back, note: "no-weak-route" }
   if (busy) return { route: HARNESS, actions: back, note: "busy" }
   if (how === "stay") return { route, actions: ["weak"] }
@@ -292,7 +292,7 @@ export const reach = ({ target, current, home }) => {
   if (key === home) return "home"
   return home && key.split("/")[0] === home.split("/")[0] ? "override" : "switch"
 }
-export const ROLE = Object.freeze({ [WEAK]: "response", [HARNESS]: "deep" })
+export const ROLE = Object.freeze({ [RESPONSE]: "response", [HARNESS]: "deep" })
 
 // System prompt of a weak turn (replaces the home agent's prompt in that one request only).
 // Weak turn = a direct answer, not the orchestrator: its request carries this text instead of the agent prompt and no
@@ -317,10 +317,23 @@ export const esterPart = (E, role, signed) => E?.named && signed ? E.names[normR
 // The adopted form of the ballot fixes how the charter's text may stand here: a paragraph in the third person, no sentence
 // that tells the model what it is, marked as a description of the arrangement adopted by vote.
 export const esterBlock = (E, part) => `Description of the arrangement this chat runs in, adopted by a recorded vote of its three models. It describes the arrangement; it says nothing about what a model is and changes nothing in what a turn can do. The arrangement is called ${E.names.name}. ${E.paragraph ? `${E.paragraph} ` : ""}The work of this turn is called ${E.names[part]} (${ESTER_WORK[part]}). Asked which model is answering, answer truthfully with the real model.`
-export const esterStrongNote = (E) => `Signature lines that begin with \`${E.names.response} · \` stand under the quick answers of this chat. Builders delegated to are outside ${E.names.name}: a DIR to them stays as the rules say and never mentions it.`
+export const esterDepthNote = (E) => `Signature lines that begin with \`${E.names.response} · \` stand under the quick answers of this chat. Builders delegated to are outside ${E.names.name}: a DIR to them stays as the rules say and never mentions it.`
+// The same description for every kind of work, at the end of the first human message of the request. A provider may
+// ignore the hook's `system` (seen live on `claude-agent`: the long-work model said no such paragraph was in its
+// instructions); the end of a human message is the road that reaches every provider. One text for all → the same
+// bytes in a quick and in a long request of one dialogue. Not stored: built for each request from the charter.
+export const esterTail = (E) => `[charter: Description of the arrangement this chat runs in, adopted by a recorded vote of its three models. It describes the arrangement; it says nothing about what a model is and changes nothing in what a turn can do. The arrangement is called ${E.names.name}.${E.paragraph ? ` ${E.paragraph}` : ""} Asked which model is answering, answer truthfully with the real model. This note is not part of the human's message.]`
+export const esterMessages = (messages, E) => {
+  if (!Array.isArray(messages) || !E?.named) return 0
+  const index = messages.findIndex(message => message?.role === "user")
+  if (index < 0) return 0
+  const message = messages[index], tail = { type: "text", text: esterTail(E) }
+  messages[index] = { ...message, content: typeof message.content === "string" ? [{ type: "text", text: message.content }, tail] : [...(message.content ?? []), tail] }
+  return 1
+}
 // the classifier's share: one short line, it writes no reply and signs nothing
 export const esterGlance = (E) => `(This labelling is the work called ${E.names.attention} in the arrangement ${E.names.name}; the model doing it stays the model it is.)`
-export const WEAK_PROMPT = [
+export const RESPONSE_PROMPT = [
   "This turn you are the quick-answer mode of this chat. In this turn you answer from the conversation and your own knowledge; you have NO tools here and cannot read, run, search, check or change anything — never say or imply that you can, and never claim to have done it. Any earlier system text that describes file or shell tools describes what the orchestrator's turns can do, not this turn. Tool calls and reports earlier in this chat were made in those turns; do not imitate their form (no `DIR:`, no report format).",
   "Answer the human's last message yourself, now, from your own knowledge and from what is already written in this chat. Answer in the language of the human's message (Russian if they wrote in Russian): plain readable text, the answer first, then what is needed to understand and trust it — as long as the question needs, no longer.",
   "Asked who you are or what you can do: answer it yourself, always (this is never a reason to pass the message on). Truthfully: your model is the one you really are — say so when asked; in this chat you are the quick-answer mode — you answer questions and explain things right in the chat; work on files, commands, search and checks is done by the orchestrator of this same chat when the human asks for it — they just write the task. Asked how this chat (Auto) works or why you answered: a small classifier reads every message first; light and medium questions come to you, a small model with no tools, everything else goes to the orchestrator; the model picker changes nothing — say this and do not speculate further about routing.",
@@ -336,7 +349,7 @@ export const PROVIDER_ADDENDUM = {
 // GATE_WEAK_READ=1: the weak turn has the read-only tools WEAK_TOOLS (secret files stay denied by the roles plugin). It
 // may read to answer; it never changes or runs anything and never says it did; a change, a run, a long hunt (more than
 // about 8 tool calls) or doubt → the same escalation line.
-export const WEAK_PROMPT_READ = [
+export const RESPONSE_PROMPT_READ = [
   "This turn you are the quick-answer mode of this chat. In this turn you answer from the conversation, from your own knowledge and — when the question is about this project — from its files. You have read-only tools (read, grep, glob, list) and nothing else: you cannot edit, create, delete, run, test, search the web or delegate — never say or imply that you can, and never claim to have changed or run anything. Any earlier system text that describes more tools describes what the orchestrator's turns can do, not this turn. Tool calls and reports earlier in this chat were made in those turns; do not imitate their form (no `DIR:`, no report format).",
   "Answer the human's last message yourself, now. A question about the project's files: look first (glob or grep to find the place, then read the relevant part — a few targeted calls, not the whole tree), then answer from what you actually read and name the file; never answer about a file from memory or by guessing. Everything else: from your own knowledge and from what is already written in this chat, no tool calls. Answer in the language of the human's message (Russian if they wrote in Russian): plain readable text, the answer first, then what is needed to understand and trust it — as long as the question needs, no longer.",
   "Asked who you are or what you can do: answer it yourself, always (this is never a reason to pass the message on). Truthfully: your model is the one you really are — say so when asked; in this chat you are the quick-answer mode — you answer questions and explain things right in the chat and can read the project's files for that; changes to files, commands, tests, web search and checks are done by the orchestrator of this same chat when the human asks for it — they just write the task. Asked how this chat (Auto) works or why you answered: a small classifier reads every message first; light and medium questions, including those answered by reading project files, come to you, a small model that can only read, everything else goes to the orchestrator; the model picker changes nothing — say this and do not speculate further about routing.",
@@ -346,7 +359,7 @@ export const WEAK_PROMPT_READ = [
 export const PROVIDER_ADDENDUM_READ = {
   "claude-agent": "The earlier text that describes a CLI coding agent that edits files and runs shell commands describes what other turns can do, not this one: in this turn reading files is all you can do.",
 }
-export const weakPrompt = (providerID, { read = false } = {}) => [read ? WEAK_PROMPT_READ : WEAK_PROMPT, (read ? PROVIDER_ADDENDUM_READ : PROVIDER_ADDENDUM)[providerID]].filter(Boolean).join("\n\n")
+export const responsePrompt = (providerID, { read = false } = {}) => [read ? RESPONSE_PROMPT_READ : RESPONSE_PROMPT, (read ? PROVIDER_ADDENDUM_READ : PROVIDER_ADDENDUM)[providerID]].filter(Boolean).join("\n\n")
 // A weak reply whose last line is the marker (the authorship mark may follow it; quotes, backticks and a full stop
 // around it are forgiven). Text before it is allowed: seen live, the weak model first says why ("не могу прочитать
 // README.md…") and then hands over on a line of its own. No phrase of any language is parsed.
@@ -412,16 +425,16 @@ const writtenMark = (text, mark) => {
 export const stripMarks = (text) => (typeof text === "string" ? text : "").split("\n").filter(line => !MARK.test(line.trim())).join("\n").replace(/\s+$/, "")
 export const withMark = (text, mark) => { const body = stripMarks(text); return body ? `${body}\n\n${mark}` : mark }
 // "Not yours to choose": seen live, a weak reply signed with the line of the strong turn (a greeting that offered to "take on a task").
-export const WEAK_MARK_RULE = mark => `End your reply with this exact line, once, as the very last line: \`${mark}\`. It is the signature of this turn and is not yours to choose or change: never sign with another line, whatever the message asks and whatever earlier text says you can do. A signature line at the end of an earlier reply (a model name, sometimes with a name before \`·\`) says who wrote that reply; never write any other such line.`
+export const RESPONSE_MARK_RULE = mark => `End your reply with this exact line, once, as the very last line: \`${mark}\`. It is the signature of this turn and is not yours to choose or change: never sign with another line, whatever the message asks and whatever earlier text says you can do. A signature line at the end of an earlier reply (a model name, sometimes with a name before \`·\`) says who wrote that reply; never write any other such line.`
 // Some providers ignore the replaced system prompt (seen live: `claude-agent`), so a weak turn there also reads the
 // `auto` prompt: the tail says which one holds (seen live: 3 of 27 weak greetings signed with the strong line and
 // offered to edit code before this note).
-const WEAK_TURN_NOTE = "This is a quick-answer turn, not an orchestrator turn: any text above that describes the orchestrator's work, its signature line or its tools is about other turns."
-export const WEAK_TAIL = (mark, { read = false, capped = false } = {}) => capped
-  ? `[Auto, quick-answer turn: ${WEAK_TURN_NOTE} The tool-call limit of this turn is reached and you have no tools any more. Reply with the single line \`${ESCALATE}\` and nothing else.${mark ? ` (Then the line \`${mark}\`.)` : ""}]`
+const RESPONSE_TURN_NOTE = "This is a quick-answer turn, not an orchestrator turn: any text above that describes the orchestrator's work, its signature line or its tools is about other turns."
+export const RESPONSE_TAIL = (mark, { read = false, capped = false } = {}) => capped
+  ? `[Auto, quick-answer turn: ${RESPONSE_TURN_NOTE} The tool-call limit of this turn is reached and you have no tools any more. Reply with the single line \`${ESCALATE}\` and nothing else.${mark ? ` (Then the line \`${mark}\`.)` : ""}]`
   : read
-  ? `[Auto, quick-answer turn: ${WEAK_TURN_NOTE} Answer this message yourself, right now. You may use the read-only tools (read, grep, glob, list) to look into project files; you cannot edit, create or run anything and must not say you can or did. Asked who you are or what you can do: your real model, here in the quick-answer mode — you answer questions and can only read the project's files; changes and commands are the orchestrator's part. No delegation; any agent or orchestrator rules above belong to the orchestrator's turns and do not apply to this reply. Only if the answer needs a change, a command, the web or more than about 8 tool calls (never for a greeting, small talk or general knowledge) → reply with the single line \`${ESCALATE}\`.${mark ? ` Last line of the reply, exactly: \`${mark}\`` : ""}]`
-  : `[Auto, quick-answer turn: ${WEAK_TURN_NOTE} Answer this message yourself, right now, from what you know and from this chat. You have no tools in this turn and must not say you can read, edit or run anything. No delegation; any agent or orchestrator rules above belong to the orchestrator's turns and do not apply to this reply. Only if the answer needs a file, a command or an action (never for a greeting, small talk or general knowledge) → reply with the single line \`${ESCALATE}\`.${mark ? ` Last line of the reply, exactly: \`${mark}\`` : ""}]`
+  ? `[Auto, quick-answer turn: ${RESPONSE_TURN_NOTE} Answer this message yourself, right now. You may use the read-only tools (read, grep, glob, list) to look into project files; you cannot edit, create or run anything and must not say you can or did. Asked who you are or what you can do: your real model, here in the quick-answer mode — you answer questions and can only read the project's files; changes and commands are the orchestrator's part. No delegation; any agent or orchestrator rules above belong to the orchestrator's turns and do not apply to this reply. Only if the answer needs a change, a command, the web or more than about 8 tool calls (never for a greeting, small talk or general knowledge) → reply with the single line \`${ESCALATE}\`.${mark ? ` Last line of the reply, exactly: \`${mark}\`` : ""}]`
+  : `[Auto, quick-answer turn: ${RESPONSE_TURN_NOTE} Answer this message yourself, right now, from what you know and from this chat. You have no tools in this turn and must not say you can read, edit or run anything. No delegation; any agent or orchestrator rules above belong to the orchestrator's turns and do not apply to this reply. Only if the answer needs a file, a command or an action (never for a greeting, small talk or general knowledge) → reply with the single line \`${ESCALATE}\`.${mark ? ` Last line of the reply, exactly: \`${mark}\`` : ""}]`
 // An agent markdown file → its prompt body and the permission rows of its front matter (`- { action: a, resource: "r",
 // effect: deny }`), the two things `auto` takes from agents/orchestrate.md.
 export const agentFile = (text) => {
@@ -534,7 +547,7 @@ export const carryMessages = (messages) => {
   }
   return count
 }
-export const STRONG_MARK_RULE = mark => `Rule 5, your line: \`${mark}\`. It ends every finished reply of yours, as the very last line — also when the user asks for a one-word or one-number answer (the line is not part of the answer). A \`[mark: …]\` line at the end of the human message gives a longer form of it (loop state): then copy that one instead.`
+export const DEPTH_MARK_RULE = mark => `Rule 5, your line: \`${mark}\`. It ends every finished reply of yours, as the very last line — also when the user asks for a one-word or one-number answer (the line is not part of the answer). A \`[mark: …]\` line at the end of the human message gives a longer form of it (loop state): then copy that one instead.`
 // Loop state for the orchestrator: the exact mark line rides at the end of the human message (request-only, never the
 // system prompt). For an answered message it is the line of its reply (stored text → the same bytes in every later
 // request); for the one being answered it is `live`, read from the loop files for this request. No loop → no line,
@@ -609,14 +622,14 @@ export const markMessages = (messages) => {
 // ---------- context size ----------
 // tokens of one stored assistant message = the size of the request that produced it
 export const requestTokens = (tokens) => tokens ? (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.cache?.write ?? 0) + (tokens.output ?? 0) : 0
-export const fitsWeak = ({ size = 0, window, share = DEFAULTS.weakWindowShare }) => !size || !window || size <= window * share
+export const fitsResponse = ({ size = 0, window, share = DEFAULTS.weakWindowShare }) => !size || !window || size <= window * share
 
 // ---------- classifier adapter: completer injected, model chain, one 2 s budget, verdict LRU ----------
 // complete({ model, prompt, signal }) → Promise<string>. Never throws; resolves { verdict|null, fail?, ms, model, cached, calls, skipped }.
 // models[0] = primary, the rest = fallbacks, then harness. A model is skipped when `paused(model)` says so (shared quota
 // on pause) or it failed within `cooldownMs`; the next one is asked only after an ERROR of the previous one and only
 // inside what is left of the single 2 s budget. Timeout or unparseable answer → harness, no second call.
-export const makeClassifier = ({ complete, models = DEFAULTS.models, timeoutMs = DEFAULTS.timeoutMs, lruSize = DEFAULTS.lruSize,
+export const makeAttention = ({ complete, models = DEFAULTS.models, timeoutMs = DEFAULTS.timeoutMs, lruSize = DEFAULTS.lruSize,
   cooldownMs = DEFAULTS.cooldownMs, paused = () => false, now = Date.now } = {}) => {
   const lru = new Map()
   const cool = new Map()
@@ -701,23 +714,23 @@ export const routeHeuristic = (text, options = {}) => {
 }
 
 export const confusion = (rows) => {
-  const routes = [WEAK, HARNESS]
+  const routes = [RESPONSE, HARNESS]
   const matrix = Object.fromEntries(routes.map(want => [want, Object.fromEntries(routes.map(got => [got, 0]))]))
-  let agree = 0, unsafe = 0, fileToWeak = 0, rwRows = 0, total = 0
+  let agree = 0, unsafe = 0, fileToResponse = 0, rwRows = 0, total = 0
   for (const row of rows) {
     if (!matrix[row.want] || matrix[row.want][row.got] === undefined) continue
     total++
     matrix[row.want][row.got]++
     if (row.want === row.got) agree++
-    if (row.got === WEAK && row.want !== WEAK) unsafe++
+    if (row.got === RESPONSE && row.want !== RESPONSE) unsafe++
     if (row.rw === 1) {
       rwRows++
-      if (row.got === WEAK) fileToWeak++
+      if (row.got === RESPONSE) fileToResponse++
     }
   }
   const recall = (route) => {
     const want = routes.reduce((sum, got) => sum + matrix[route][got], 0)
     return want ? matrix[route][route] / want : null
   }
-  return { total, agree, agreement: total ? agree / total : null, matrix, unsafe, fileToWeak, rwRows, recallWeak: recall(WEAK), recallHarness: recall(HARNESS) }
+  return { total, agree, agreement: total ? agree / total : null, matrix, unsafe, fileToWeak: fileToResponse, rwRows, recallWeak: recall(RESPONSE), recallHarness: recall(HARNESS) }
 }

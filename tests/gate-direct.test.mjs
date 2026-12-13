@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import { test } from "node:test"
-import { rig, core, sleep, STRONG, STRONG_DEFAULT, WEAK_MODEL, ESTER_FIXTURE } from "./gate-rig.mjs"
+import { rig, core, sleep, DEPTH, DEPTH_DEFAULT, RESPONSE_MODEL, ESTER_FIXTURE } from "./gate-rig.mjs"
 
 // Weak route WITHOUT a session switch (c25 gate-UX, desktop trial 2026-12-12): the session stays on `auto` + its model;
 // one request is overridden to a weak model of the same provider. No switchAgent / switchModel → no timeline line,
@@ -32,31 +32,31 @@ test("agent `auto` = the `orchestrate` agent under another id + rule 5, made by 
     ["* * allow", "shell * deny", "execute * deny", "skill * deny", "skill context-mode-* deny", "skill tinyfish-* deny", "context-mode_* * deny", "tinyfish_* * deny"])
   early.stop()
   assert.match(roles, /isOrchestratorAgent = \(agent: string \| undefined\) => agent === ORCHESTRATOR_AGENT \|\| agent === AUTO_AGENT/)
-  assert.match(roles, /if \(event\.agent === AUTO_AGENT && gateWeakTurn\(event\.sessionID\)\) \{\n\s+\/\/ c25 gatekeeper weak turn: no role block/)
+  assert.match(roles, /if \(event\.agent === AUTO_AGENT && gateResponseTurn\(event\.sessionID\)\) \{\n\s+\/\/ c25 gatekeeper weak turn: no role block/)
   assert.match(roles, /__harnessRoutePaused = \(route, quotaGroup\) => \{[\s\S]{0,200}pauseFor\(route, state\.pauses\(\), quotaGroup \? `quota:\$\{quotaGroup\}` : quotaKey\(route\)\)/)
 })
 
 test("weak turn: zero agent/model switches, session ref untouched, request goes to the weak model with no tools — success, failure, interrupt", async () => {
-  for (const sessions of [{ human: { agent: "auto" } }, { human: { agent: "auto", model: { ...STRONG } } }]) {
+  for (const sessions of [{ human: { agent: "auto" } }, { human: { agent: "auto", model: { ...DEPTH } } }]) {
     for (const end of ["succeeded", "failed", "interrupted"]) {
       const gate = await rig({ sessions })
       const before = JSON.stringify(gate.session("human"))
       const { event, during, after } = await gate.turn("human", "что такое mutex?", { end })
       assert.equal(event.prompt.text, "что такое mutex?") // no tag on a weak turn
       assert.equal(event.metadata.gate.route, "direct")
-      assert.deepEqual(during.requestModel, WEAK_MODEL)
+      assert.deepEqual(during.requestModel, RESPONSE_MODEL)
       assert.deepEqual(during.tools, [])
       assert.match(during.system, /you have NO tools/)
       assert.doesNotMatch(during.system, /HOME AGENT PROMPT/)
       assert.equal(JSON.stringify(after), before, "session agent + model + variant exactly as before") // regression B
       noSwitch(gate)
       assert.deepEqual(gate.decisions()[0].actions, ["weak"])
-      const weak = gate.ledger().filter(row => row.at === "override")
-      assert.deepEqual(weak.map(row => [row.role, row.from, row.model]), [["response", "claude-agent/claude-fable-5-2[1m]", "claude-agent/haiku"]])
+      const response = gate.ledger().filter(row => row.at === "override")
+      assert.deepEqual(response.map(row => [row.role, row.from, row.model]), [["response", "claude-agent/claude-fable-5-2[1m]", "claude-agent/haiku"]])
       assert.equal(gate.ledger().find(item => item.at === "outcome").end, end)
       assert.equal(gate.ledger().some(row => row.at === "restore"), false)
       // the turn is over: the next request of the session is a normal strong one
-      assert.deepEqual((await gate.resolve("human", "auto")).model, sessions.human.model ?? STRONG_DEFAULT)
+      assert.deepEqual((await gate.resolve("human", "auto")).model, sessions.human.model ?? DEPTH_DEFAULT)
       assert.deepEqual(Object.keys((await gate.context("human", "auto", { tools: { read: {} } })).tools), ["read"])
       gate.stop()
     }
@@ -73,7 +73,7 @@ test("light → hard → light → work → light: only the weak requests are ov
     seen.push([event.metadata.gate.route, during.requestModel.id, during.tools.length])
   }
   // a hard question and a work order are the same thing to the gate: one orchestrator request, same tools, no tag
-  assert.deepEqual(seen, [["direct", "haiku", 0], ["deep", STRONG.id, 2], ["direct", "haiku", 0], ["deep", STRONG.id, 2], ["direct", "haiku", 0]])
+  assert.deepEqual(seen, [["direct", "haiku", 0], ["deep", DEPTH.id, 2], ["direct", "haiku", 0], ["deep", DEPTH.id, 2], ["direct", "haiku", 0]])
   assert.deepEqual(gate.decisions().map(row => row.role), ["response", "deep", "response", "deep", "response"])
   noSwitch(gate)
   gate.stop()
@@ -83,8 +83,8 @@ test("only the primary request of `auto` is overridden: title / child / other ag
   const gate = await rig({})
   await gate.send("human", "что такое mutex?")
   assert.equal((await gate.resolve("human", "title", { kind: "title", model: { providerID: "opencode", id: "x" } })).model.id, "x")
-  assert.equal((await gate.resolve("human", "builder-beta")).model.id, STRONG_DEFAULT.id)
-  assert.deepEqual((await gate.resolve("human", "auto")).model, WEAK_MODEL)
+  assert.equal((await gate.resolve("human", "builder-beta")).model.id, DEPTH_DEFAULT.id)
+  assert.deepEqual((await gate.resolve("human", "auto")).model, RESPONSE_MODEL)
   gate.stop()
 })
 
@@ -92,13 +92,13 @@ test("S8/S10: a message admitted into a running weak turn ends the override; a l
   const gate = await rig({ classifier: prompt => /mutex/.test(prompt) ? "d=l rw=0 c=0.95" : "d=m rw=1 c=0.9" })
   await gate.send("human", "что такое mutex?")
   await gate.emit("session.execution.started", "human")
-  assert.deepEqual((await gate.resolve("human", "auto")).model, WEAK_MODEL)
+  assert.deepEqual((await gate.resolve("human", "auto")).model, RESPONSE_MODEL)
   const queued = await gate.send("human", "исправь тест в runner/tests/test_run.py") // busy → hard rule, no classifier wait
   assert.equal(queued.metadata.gate.route, "deep")
-  assert.equal((await gate.resolve("human", "auto")).model.id, STRONG_DEFAULT.id)
+  assert.equal((await gate.resolve("human", "auto")).model.id, DEPTH_DEFAULT.id)
   const steer = await gate.send("human", "что такое mutex?", { delivery: "steer" })
   assert.deepEqual([steer.metadata.gate.route, steer.metadata.gate.source], ["deep", "rule:busy"])
-  assert.equal((await gate.resolve("human", "auto")).model.id, STRONG_DEFAULT.id)
+  assert.equal((await gate.resolve("human", "auto")).model.id, DEPTH_DEFAULT.id)
   await gate.emit("session.execution.succeeded", "human")
   assert.equal((await gate.send("human", "что такое mutex?")).metadata.gate.route, "direct") // idle again
   noSwitch(gate)
@@ -109,9 +109,9 @@ test("stale terminal event of the previous turn does not end a weak turn admitte
   const gate = await rig({})
   await gate.send("human", "что такое mutex?")
   await gate.emit("session.execution.succeeded", "human", { created: Date.now() - 1000 })
-  assert.deepEqual((await gate.resolve("human", "auto")).model, WEAK_MODEL)
+  assert.deepEqual((await gate.resolve("human", "auto")).model, RESPONSE_MODEL)
   await gate.emit("session.execution.succeeded", "human", { created: Date.now() + 5 })
-  assert.equal((await gate.resolve("human", "auto")).model.id, STRONG_DEFAULT.id)
+  assert.equal((await gate.resolve("human", "auto")).model.id, DEPTH_DEFAULT.id)
   gate.stop()
 })
 
@@ -125,7 +125,7 @@ test("the picker decides nothing on `auto`: a model with no sign-in, the model a
   const first = await dead.turn("human", "привет")
   assert.equal(first.event.metadata.gate.route, "direct")
   assert.equal(first.event.metadata.gate.mark.split(" · ")[0], "Отклик")
-  assert.deepEqual(first.during.requestModel, WEAK_MODEL)
+  assert.deepEqual(first.during.requestModel, RESPONSE_MODEL)
   assert.deepEqual(rehomes(dead), [["openai/gpt-6-luna", HOME, "no-credentials: openai"]])
   dead.stop()
   // 2. fresh session, usable model, nothing said yet, no switch item = the app's remembered default
@@ -138,7 +138,7 @@ test("the picker decides nothing on `auto`: a model with no sign-in, the model a
   const meant = await rig({ classifier: () => "k=t d=h rw=1 c=0.9", sessions: { human: { agent: "auto", model: { ...sonnet } } } })
   const turn = await meant.turn("human", "исправь тест в runner/tests/test_run.py")
   assert.equal(turn.event.metadata.gate.route, "deep")
-  assert.deepEqual(turn.during.requestModel, STRONG_DEFAULT)
+  assert.deepEqual(turn.during.requestModel, DEPTH_DEFAULT)
   assert.deepEqual(rehomes(meant), [["claude-agent/sonnet", HOME, "picked"]])
   assert.deepEqual(meant.ledger().filter(row => row.at === "pass"), [])
   meant.stop()
@@ -151,16 +151,16 @@ test("picker entry `Auto` (pin): the `auto` agent's model is a catalog entry no 
   // session with no model (the server offers the pin), then a session that carries the pin itself: weak → strong → weak
   for (const own of [undefined, { ...PIN, variant: "default" }]) {
     if (own) gate.session("human").model = own
-    assert.deepEqual((await gate.turn("human", "что такое mutex?")).during.requestModel, WEAK_MODEL)
+    assert.deepEqual((await gate.turn("human", "что такое mutex?")).during.requestModel, RESPONSE_MODEL)
     assert.deepEqual((await gate.turn("human", "исправь тест в runner/tests/test_run.py")).during.requestModel, row)
-    assert.deepEqual((await gate.turn("human", "что такое mutex?")).during.requestModel, WEAK_MODEL)
+    assert.deepEqual((await gate.turn("human", "что такое mutex?")).during.requestModel, RESPONSE_MODEL)
     assert.deepEqual(gate.session("human").model, own)
   }
   noSwitch(gate)
   // compaction / generate requests of `auto` never go to the pin either; picked on another primary it means the orchestrator row
   assert.deepEqual((await gate.resolve("human", "auto", { kind: "compaction", model: PIN })).model, row)
   assert.deepEqual((await gate.resolve("human", "orchestrate", { kind: "primary", model: PIN })).model, row)
-  assert.deepEqual((await gate.resolve("human", "orchestrate", { kind: "primary", model: WEAK_MODEL })).model, WEAK_MODEL)
+  assert.deepEqual((await gate.resolve("human", "orchestrate", { kind: "primary", model: RESPONSE_MODEL })).model, RESPONSE_MODEL)
   // a hand pick — even of the orchestrator's own model — goes back to the pin: one switch, the picker shows Auto again
   for (const [picked, key] of [[{ providerID: "claude-agent", id: "sonnet", variant: "default" }, "claude-agent/sonnet"], [{ ...row, variant: "default" }, "claude-agent/fable"]]) {
     gate.session("human").model = picked
@@ -206,7 +206,7 @@ test("Q2(a): `Loop watchdog:` with the classifier hanging → harness at once, s
     const { event, during } = await gate.turn("human", text)
     assert.ok(Date.now() - started < 200, text)
     assert.equal(event.metadata.gate.route, "deep", text)
-    assert.equal(during.requestModel.id, STRONG_DEFAULT.id, text)
+    assert.equal(during.requestModel.id, DEPTH_DEFAULT.id, text)
   }
   assert.equal(gate.calls.generate.length, 0)
   noSwitch(gate)
@@ -218,7 +218,7 @@ test("no weak route (pick absent / paused) → harness, message still admitted",
     const gate = await rig(options)
     const { event, during } = await gate.turn("human", "что такое mutex?")
     assert.equal(event.metadata.gate.route, "deep")
-    assert.equal(during.requestModel.id, STRONG_DEFAULT.id)
+    assert.equal(during.requestModel.id, DEPTH_DEFAULT.id)
     const [row] = gate.decisions()
     assert.deepEqual([row.decided, row.route, row.note], ["direct", "deep", "no-weak-route"])
     noSwitch(gate)
@@ -247,7 +247,7 @@ test("weak model = the `explore` Roles row; the builder slots are never a gate t
 const TERRA = { providerID: "openai", id: "gpt-6.1-terra" }
 test("pick on another provider (Terra): ONE model switch, lazy restore — a switch only when the route class changes, never the agent", async () => {
   const verdict = prompt => /mutex|семафор|2\+2/.test(prompt) ? "d=l rw=0 c=0.95" : "d=m rw=1 c=0.9"
-  for (const [sessions, back] of [[{ human: { agent: "auto" } }, STRONG_DEFAULT], [{ human: {} }, STRONG_DEFAULT], [{ human: { agent: "auto", model: { ...STRONG } } }, STRONG]]) {
+  for (const [sessions, back] of [[{ human: { agent: "auto" } }, DEPTH_DEFAULT], [{ human: {} }, DEPTH_DEFAULT], [{ human: { agent: "auto", model: { ...DEPTH } } }, DEPTH]]) {
     const gate = await rig({ sessions, defaultAgent: "auto", roles: { explore: { providerID: "openai", id: "gpt-6.1-terra" } }, classifier: verdict })
     const first = await gate.turn("human", "что такое mutex?")
     assert.deepEqual(first.during.model, TERRA)
@@ -281,19 +281,19 @@ test("lazy restore survives a restart; a hand pick made while the session sits o
   const second = await rig({ dir: first.dir, sessions, roles: { explore: { providerID: "openai", id: "gpt-6.1-terra" } }, classifier: verdict })
   const event = await second.send("human", "исправь тест в runner/tests/test_run.py")
   assert.equal(event.metadata.gate.route, "deep") // owned.json: not read as a manual pick
-  assert.deepEqual(second.session("human").model, STRONG_DEFAULT)
+  assert.deepEqual(second.session("human").model, DEPTH_DEFAULT)
   await second.emit("session.execution.succeeded", "human")
   await second.turn("human", "что такое mutex?")
   const picked = { providerID: "github-copilot", id: "auto", variant: "default" }
   second.session("human").model = picked
   assert.equal((await second.send("human", "исправь тест в runner/tests/test_run.py")).metadata.gate.route, "deep")
-  assert.deepEqual(second.session("human").model, STRONG_DEFAULT)
+  assert.deepEqual(second.session("human").model, DEPTH_DEFAULT)
   assert.deepEqual(second.ledger().filter(row => row.at === "rehome").map(row => [row.from, row.cause]), [["github-copilot/auto", "picked"]])
   second.stop()
   // without the record a session on Terra is a pick like any other: back on home
   const third = await rig({ sessions, roles: { explore: { providerID: "openai", id: "gpt-6.1-terra" } }, classifier: verdict })
   assert.equal((await third.send("human", "исправь тест в runner/tests/test_run.py")).metadata.gate.route, "deep")
-  assert.deepEqual(third.calls.switchModel.map(call => call.model), [STRONG_DEFAULT])
+  assert.deepEqual(third.calls.switchModel.map(call => call.model), [DEPTH_DEFAULT])
   third.stop()
 })
 
@@ -311,11 +311,11 @@ test("a session with no model of its own: the request after an overridden weak t
   await gate.turn("human", "что такое mutex?")
   await gate.send("human", "исправь тест в runner/tests/test_run.py")
   // the server offers the model of the last answer (the weak one) as the base — seen live on 2.5.1
-  assert.deepEqual((await gate.resolve("human", "auto", { model: WEAK_MODEL })).model, STRONG_DEFAULT)
+  assert.deepEqual((await gate.resolve("human", "auto", { model: RESPONSE_MODEL })).model, DEPTH_DEFAULT)
   // a session with its own model, a child session and other agents are left alone
-  gate.session("human").model = { ...STRONG }
-  assert.deepEqual((await gate.resolve("human", "auto", { model: WEAK_MODEL })).model, WEAK_MODEL)
-  assert.deepEqual((await gate.resolve("human", "builder-beta", { model: WEAK_MODEL })).model, WEAK_MODEL)
+  gate.session("human").model = { ...DEPTH }
+  assert.deepEqual((await gate.resolve("human", "auto", { model: RESPONSE_MODEL })).model, RESPONSE_MODEL)
+  assert.deepEqual((await gate.resolve("human", "builder-beta", { model: RESPONSE_MODEL })).model, RESPONSE_MODEL)
   gate.stop()
 })
 
@@ -325,19 +325,19 @@ test("S5: context hook strips reasoning parts, tools and the home prompt for a w
     { role: "assistant", content: [{ type: "reasoning", text: "only" }] },
     { role: "user", content: "plain" }] })
   const gate = await rig({})
-  const strong = await gate.context("human", "auto", make())
-  assert.equal(strong.messages.length, 3)
-  assert.deepEqual(Object.keys(strong.tools), ["read", "subagent"])
-  assert.equal(strong.system.length, 2)
+  const depth = await gate.context("human", "auto", make())
+  assert.equal(depth.messages.length, 3)
+  assert.deepEqual(Object.keys(depth.tools), ["read", "subagent"])
+  assert.equal(depth.system.length, 2)
   await gate.send("human", "что такое mutex?")
   await gate.resolve("human", "auto")
-  const weak = await gate.context("human", "auto", make())
-  assert.deepEqual(weak.messages.map(m => Array.isArray(m.content) ? m.content.map(p => p.type) : m.content), [["text", "tool-call"], ["text", "text"]])
+  const response = await gate.context("human", "auto", make())
+  assert.deepEqual(response.messages.map(m => Array.isArray(m.content) ? m.content.map(p => p.type) : m.content), [["text", "tool-call"], ["text", "text", "text"]]) // the message, the charter note, the weak rule
   // providers that ignore the hook's `system` (claude-agent) still get the weak rule: it ends the human message of this request
-  assert.deepEqual(weak.messages.at(-1).content.map(p => p.text), ["plain", core.WEAK_TAIL("Отклик · haiku")])
-  assert.deepEqual(weak.tools, {})
-  assert.equal(weak.system.length, 1)
-  assert.equal(weak.system[0].text, `${core.esterBlock(ESTER_FIXTURE, "response")}\n\n${core.weakPrompt("claude-agent")}\n\n${core.WEAK_MARK_RULE("Отклик · haiku")}\n\nToday: X`)
+  assert.deepEqual(response.messages.at(-1).content.map(p => p.text), ["plain", core.esterTail(ESTER_FIXTURE), core.RESPONSE_TAIL("Отклик · haiku")])
+  assert.deepEqual(response.tools, {})
+  assert.equal(response.system.length, 1)
+  assert.equal(response.system[0].text, `${core.esterBlock(ESTER_FIXTURE, "response")}\n\n${core.responsePrompt("claude-agent")}\n\n${core.RESPONSE_MARK_RULE("Отклик · haiku")}\n\nToday: X`)
   assert.equal(globalThis.__gateRole("human"), "weak")
   await gate.emit("session.execution.succeeded", "human", { created: Date.now() + 5 })
   assert.equal(globalThis.__gateRole("human"), undefined)
@@ -352,7 +352,7 @@ test("gate acts on `auto` only: orchestrator / build / plan / subagent sessions 
     const event = await gate.send(id, "что такое mutex?")
     assert.equal(event.metadata, undefined)
     assert.equal(event.prompt.text, "что такое mutex?")
-    assert.deepEqual((await gate.resolve(id, agent, { model: WEAK_MODEL })).model, WEAK_MODEL)
+    assert.deepEqual((await gate.resolve(id, agent, { model: RESPONSE_MODEL })).model, RESPONSE_MODEL)
     const context = await gate.context(id, agent, { tools: { read: {} } })
     assert.deepEqual([Object.keys(context.tools), context.system[0].text], [["read"], "HOME AGENT PROMPT"])
     await gate.commands.get("strong").execute({ sessionID: id, prompt: { text: "ещё раз" } })
@@ -373,10 +373,10 @@ test("Roles row `orchestrator` and the manual primary `orchestrate` are independ
   assert.deepEqual((await gate.resolve("manual", "orchestrate", { model: picked })).model, picked)
   assert.deepEqual((await gate.turn("human", "исправь тест в runner/tests/test_run.py")).during.requestModel, row)
   // manual pick → nothing of `auto`: the row is read, never written; the next `auto` turn is still on the row's model
-  gate.session("manual").model = { ...STRONG }
+  gate.session("manual").model = { ...DEPTH }
   await gate.send("manual", "ещё раз")
   assert.deepEqual((await gate.turn("human", "почини ещё один тест в runner")).during.requestModel, row)
-  assert.deepEqual(gate.session("manual").model, STRONG)
+  assert.deepEqual(gate.session("manual").model, DEPTH)
   assert.ok(gate.ledger().every(line => line.sessionID !== "manual"))
   noSwitch(gate)
   gate.stop()
@@ -389,13 +389,13 @@ test("Roles row `orchestrator` = the strong model behind `auto`: same provider �
   const first = await gate.turn("human", "исправь тест в runner/tests/test_run.py")
   assert.deepEqual(first.during.requestModel, row) // session has no model: the request is put on the row's model
   noSwitch(gate)
-  gate.session("human").model = { ...STRONG } // the base model picked by hand: the row still decides (base = the pin, resolved per request)
+  gate.session("human").model = { ...DEPTH } // the base model picked by hand: the row still decides (base = the pin, resolved per request)
   assert.deepEqual((await gate.turn("human", "исправь тест в runner/tests/test_run.py")).during.requestModel, row)
   noSwitch(gate)
   gate.stop()
   // no row / row without a model → the agent's model, else the server default (fallback)
   const bare = await rig({ classifier: work, roles: { "orchestrator": undefined } })
-  assert.deepEqual((await bare.turn("human", "исправь тест в runner/tests/test_run.py")).during.requestModel, STRONG_DEFAULT)
+  assert.deepEqual((await bare.turn("human", "исправь тест в runner/tests/test_run.py")).during.requestModel, DEPTH_DEFAULT)
   bare.stop()
   // other provider: no per-request override exists → the session is put on home once, and follows a later change of the row
   const far = await rig({ classifier: work, roles: { "orchestrator": { providerID: "openai", id: "gpt-6.1-sol", variant: "high" } } })
@@ -502,7 +502,7 @@ test("GATE_WEAK_READ: a question answered by reading a project file → weak wit
   assert.equal(gate.agentsMade.get("auto").system.endsWith(`${core.AUTO_AGENT_RULE_READ}\n`), true)
   const tools = () => ({ read: {}, grep: {}, edit: {}, shell: {}, subagent: {} })
   const read = await gate.turn("human", ask, { tools: tools() })
-  assert.equal(gate.decisions().at(-1).route, core.WEAK)
+  assert.equal(gate.decisions().at(-1).route, core.RESPONSE)
   assert.deepEqual(read.during.tools, ["read", "grep"]) // edit, shell, subagent are gone
   assert.match(read.during.system, /read-only tools \(read, grep, glob, list\)/)
   assert.deepEqual(gate.ledger().filter(r => r.at === "weak-tools").map(r => r.tools), [["read", "grep"]])
@@ -545,12 +545,12 @@ test("greeting → weak with NO classifier call; classifier timeout on a short p
   let asked = 0
   const gate = await rig({ classifier: () => { asked++; return "k=u d=h rw=1 c=0.9" }, roles: { explore: { providerID: "claude-agent", id: "haiku" } } })
   const hi = await gate.turn("human", "Привет!")
-  assert.deepEqual([gate.decisions().at(-1).route, gate.decisions().at(-1).source, asked], [core.WEAK, "rule:trivial", 0])
+  assert.deepEqual([gate.decisions().at(-1).route, gate.decisions().at(-1).source, asked], [core.RESPONSE, "rule:trivial", 0])
   assert.equal(hi.during.requestModel.id, "haiku")
   gate.stop()
   const slow = await rig({ classifier: hang, roles: { explore: { providerID: "claude-agent", id: "haiku" } } })
   await slow.turn("human", "что такое mutex?")
-  assert.deepEqual([slow.decisions().at(-1).route, slow.decisions().at(-1).source], [core.WEAK, "fallback:timeout-weak"])
+  assert.deepEqual([slow.decisions().at(-1).route, slow.decisions().at(-1).source], [core.RESPONSE, "fallback:timeout-weak"])
   await slow.turn("human", "поправь опечатку в README.md")
   assert.equal(slow.decisions().at(-1).route, core.HARNESS)
   assert.match(slow.decisions().at(-1).source, /^fallback:/)

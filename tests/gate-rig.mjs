@@ -16,19 +16,19 @@ const pluginPath = join(temp, "plugins", "gate.ts")
 writeFileSync(pluginPath, source)
 const { default: plugin } = await import(pathToFileURL(pluginPath))
 export const core = await import(coreURL)
-export const STRONG = { providerID: "claude-agent", id: "claude-fable-5-2[1m]", variant: "default" }
+export const DEPTH = { providerID: "claude-agent", id: "claude-fable-5-2[1m]", variant: "default" }
 // what the server reports as its default model (`ctx.model.default()` answers { location, data })
-export const STRONG_DEFAULT = { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }
-export const WEAK_MODEL = { providerID: "claude-agent", id: "haiku" }
+export const DEPTH_DEFAULT = { providerID: "claude-agent", id: "claude-fable-5-2[1m]" }
+export const RESPONSE_MODEL = { providerID: "claude-agent", id: "haiku" }
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 let serial = 0
 
 // classifier: (prompt, signal) → string | Promise<string>; default = light, no rw, sure
 export const ESTER_FIXTURE = { ok: true, named: true, names: { name: "Эстер", attention: "Внимание", response: "Отклик", deep: "Замысел" }, paragraph: "This chat is handled by an arrangement called Эстер.", signed: "*", everParts: ["Отклик", "Замысел"], charter: "fixture" }
-export const rig = async ({ ester, mode = "enforce", classifier = () => "d=l rw=0 c=0.95", agentModel, roles = {}, permissions = {},
-  dir = mkdtempSync(join(temp, "state-")), sessions = { human: { agent: "auto" } }, history = [], switchAgentFails = false, switchModelFails = false, pausedRoutes = [], models, defaultAgent, catalog, ctxCap, defaultModel = STRONG_DEFAULT, items = {}, noCreds = [], weakRead = false, weakSteps, listDelay = 0, promptFails = false, eventsFail = 0, rigEnv } = {}) => {
-  if (weakRead) process.env.GATE_WEAK_READ = "1"; else delete process.env.GATE_WEAK_READ
-  if (weakSteps !== undefined) process.env.GATE_WEAK_STEPS = String(weakSteps); else delete process.env.GATE_WEAK_STEPS
+export const rig = async ({ ester, mode = "enforce", classifier: attention = () => "d=l rw=0 c=0.95", agentModel, roles = {}, permissions = {},
+  dir = mkdtempSync(join(temp, "state-")), sessions = { human: { agent: "auto" } }, history = [], switchAgentFails = false, switchModelFails = false, pausedRoutes = [], models, defaultAgent, catalog, ctxCap, defaultModel = DEPTH_DEFAULT, items = {}, noCreds = [], weakRead: responseRead = false, weakSteps: responseSteps, listDelay = 0, promptFails = false, eventsFail = 0, rigEnv } = {}) => {
+  if (responseRead) process.env.GATE_WEAK_READ = "1"; else delete process.env.GATE_WEAK_READ
+  if (responseSteps !== undefined) process.env.GATE_WEAK_STEPS = String(responseSteps); else delete process.env.GATE_WEAK_STEPS
   Object.assign(process.env, { GATE_MODE: mode, GATE_DIR: dir })
   // Ester: by default a ready charter state with the first proposed names, signed by every model (the tests of the
   // marks and prompts were written with these names); `ester: null` = no charter, `ester: "<dir>"` = a real Ester folder
@@ -62,7 +62,7 @@ export const rig = async ({ ester, mode = "enforce", classifier = () => "d=l rw=
   const ctx = {
     experimental: { generate: { text: async ({ model, prompt }, { signal } = {}) => {
       calls.generate.push({ model, prompt })
-      return { text: await classifier(prompt, signal) }
+      return { text: await attention(prompt, signal) }
     } } },
     // credentials: `noCreds` providers have an integration with no stored connection; every other one is self-authenticating
     provider: { get: async ({ providerID }) => noCreds.includes(providerID) ? { id: providerID, integrationID: providerID, settings: {} } : { id: providerID } },

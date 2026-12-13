@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import * as core from "../plugins/gate-core.mjs"
 
-const { WEAK, HARNESS, PASS } = core
+const { RESPONSE, HARNESS, PASS } = core
 const route = (text, verdict, options) => core.routeText(text, typeof verdict === "string" ? core.parseVerdict(verdict) : verdict, options)
 const LIGHT = "d=l rw=0 c=0.95"
 
@@ -22,29 +22,29 @@ test("loop ↔ gate: the watchdog prefix is the one hard loop rule; every other 
   const control = "k=c d=e rw=0 c=0.99"
   assert.deepEqual(core.parseVerdict(control), { k: "c", d: "e", rw: 0, c: 0.99 })
   for (const text of ["запусти луп", "что с лупом?", "почему отклонили гипотезу 3?", "go", "status", "loop new", "как устроен watchdog в этом харнесе?", "improve the prompt until it's good"])
-    for (const weakRead of [false, true]) {
-      const out = core.routeText(text, core.parseVerdict(control), { cfg: { weakRead } })
+    for (const responseRead of [false, true]) {
+      const out = core.routeText(text, core.parseVerdict(control), { cfg: { weakRead: responseRead } })
       assert.deepEqual([out.route, out.cat, out.reasons.includes("category:control")], [HARNESS, "control", true], text)
     }
   assert.equal(core.hintLine({ cat: "control", conf: 0.95 }), "[gate: control conf=hi]")
   // the old command words are ordinary messages for the rules: "status" / "new" with a plain-question verdict go weak
-  for (const text of ["status", "new", "note", "go"]) assert.equal(core.routeText(text, core.parseVerdict("k=q d=e rw=0 c=0.95")).route, WEAK, text)
+  for (const text of ["status", "new", "note", "go"]) assert.equal(core.routeText(text, core.parseVerdict("k=q d=e rw=0 c=0.95")).route, RESPONSE, text)
   assert.equal(core.hardRule(core.features("loop new")), undefined)
   // the classifier is told about control and gets the loop bit: one token of context, no extra call
-  for (const weakRead of [false, true]) {
-    const prompt = core.classifierPrompt("go", { weakRead, loopActive: true })
+  for (const responseRead of [false, true]) {
+    const prompt = core.attentionPrompt("go", { weakRead: responseRead, loopActive: true })
     assert.match(prompt, /k=<q\|t\|p\|u\|c>/)
     assert.match(prompt, /c = control: [^\n]*improvement loop[^\n]*запусти луп[^\n]*что с лупом[^\n]*почему отклонили гипотезу[^\n]*highest of c > t > p > q/)
     assert.match(prompt, /Context: prev_route=none attach=0 chars=2 loop=1\n/)
-    assert.match(core.classifierPrompt("go", { weakRead }), / loop=0\n/)
+    assert.match(core.attentionPrompt("go", { weakRead: responseRead }), / loop=0\n/)
   }
   // no verdict in time: a message that names the loop, or any message while a loop is active, never takes the quick route
-  assert.equal(route("что такое mutex?", null, { fail: "timeout" }).route, WEAK)
+  assert.equal(route("что такое mutex?", null, { fail: "timeout" }).route, RESPONSE)
   assert.equal(route("что с лупом?", null, { fail: "timeout" }).route, HARNESS)
-  assert.equal(core.routeText("status", null, { fail: "timeout" }).route, WEAK)
+  assert.equal(core.routeText("status", null, { fail: "timeout" }).route, RESPONSE)
   assert.equal(core.routeText("status", null, { fail: "timeout", cfg: { loopActive: true } }).route, HARNESS)
-  assert.equal(core.routeText("что такое mutex?", core.parseVerdict("k=q d=e rw=0 c=0.95"), { cfg: { loopActive: true } }).route, WEAK) // the bit alone blocks nothing
-  for (const prompt of [core.WEAK_PROMPT, core.WEAK_PROMPT_READ]) assert.match(prompt, /improvement loop[^\n]*steered and read only by the orchestrator[^\n]*you pass on with the line below/)
+  assert.equal(core.routeText("что такое mutex?", core.parseVerdict("k=q d=e rw=0 c=0.95"), { cfg: { loopActive: true } }).route, RESPONSE) // the bit alone blocks nothing
+  for (const prompt of [core.RESPONSE_PROMPT, core.RESPONSE_PROMPT_READ]) assert.match(prompt, /improvement loop[^\n]*steered and read only by the orchestrator[^\n]*you pass on with the line below/)
   for (const rule of [core.AUTO_AGENT_RULE, core.AUTO_AGENT_RULE_READ]) assert.match(rule, /\n7\. The improvement loop[^\n]*yours alone to steer, in any project[^\n]*`Loop watchdog:` messages wake you/)
   // watchdog is recognised by message id too (watchdog.py id prefix, spike row 1244)
   const f = core.features("ping", { messageID: "msg_watchdog_9983396_0123456789ab" })
@@ -86,8 +86,8 @@ test("needs_rw comes from the text: RU/EN work verbs, paths, project words, link
   // no difficulty score any more: the rules answer one question, "is this a work order"
   assert.deepEqual(Object.keys(core.heuristic(core.features("объясни подробно, сравни три стратегии и обоснуй выбор"))), ["rw", "rwWhy"])
   for (const key of ["state", "web", "ctxRef", "heavy", "light", "long"]) assert.equal(key in core.features("что сейчас выше в процессе?"), false, key)
-  for (const weakRead of [false, true]) for (const [text, why] of [["Что такое процесс и поток?", "state"], ["что сейчас считается хорошим тоном в именовании переменных?", "web"], ["чем HTTP 404 отличается от 410, как описано выше в RFC?", "context-ref"]])
-    assert.equal(core.routeText(text, core.parseVerdict("k=q d=e rw=0 c=0.95"), { cfg: { weakRead } }).route, WEAK, `${text} (was strong: ${why})`)
+  for (const responseRead of [false, true]) for (const [text, why] of [["Что такое процесс и поток?", "state"], ["что сейчас считается хорошим тоном в именовании переменных?", "web"], ["чем HTTP 404 отличается от 410, как описано выше в RFC?", "context-ref"]])
+    assert.equal(core.routeText(text, core.parseVerdict("k=q d=e rw=0 c=0.95"), { cfg: { weakRead: responseRead } }).route, RESPONSE, `${text} (was strong: ${why})`)
 })
 
 test("attachment is a feature, never evidence of rw; it only keeps the message off the weak route", () => {
@@ -132,10 +132,10 @@ test("classifier failure of any kind → harness (failure path inverted vs the r
   // (the `heavy` word list is gone and nothing replaced it: length ≤ 120 and one question are the bound)
   for (const fail of ["error", "parse", "disabled"]) assert.equal(route("что такое mutex?", null, { fail }).route, HARNESS)
   const quick = route("что такое mutex?", null, { fail: "timeout" })
-  assert.deepEqual([quick.route, quick.source], [core.WEAK, "fallback:timeout-weak"])
-  for (const text of ["спроектируй схему базы для заказов", "а что там выше?", "что сейчас с погодой?"]) assert.equal(route(text, null, { fail: "timeout" }).route, core.WEAK, text)
+  assert.deepEqual([quick.route, quick.source], [core.RESPONSE, "fallback:timeout-weak"])
+  for (const text of ["спроектируй схему базы для заказов", "а что там выше?", "что сейчас с погодой?"]) assert.equal(route(text, null, { fail: "timeout" }).route, core.RESPONSE, text)
   for (const text of ["поправь опечатку в README.md", "запусти тесты", "fix the typo", "x".repeat(121), "что такое mutex? ```code```"])
-    for (const weakRead of [false, true]) assert.equal(core.routeText(text, null, { fail: "timeout", cfg: { weakRead } }).route, HARNESS, text)
+    for (const responseRead of [false, true]) assert.equal(core.routeText(text, null, { fail: "timeout", cfg: { weakRead: responseRead } }).route, HARNESS, text)
   assert.equal(core.routeText("да", null, { fail: "timeout", prev: { route: HARNESS } }).route, HARNESS)
   assert.equal(core.routeText("что такое mutex?", null, { fail: "timeout", files: [{}] }).route, HARNESS)
   assert.equal(route("что такое mutex?", null).source, "fallback:no-verdict")
@@ -143,11 +143,11 @@ test("classifier failure of any kind → harness (failure path inverted vs the r
 
 test("decision table (binary): weak only for easy ∧ rw=0 (model and heuristic) ∧ c ≥ τ; everything else is strong (harness)", () => {
   const q = "что такое идемпотентность?"
-  assert.equal(route(q, "d=e rw=0 c=0.9").route, WEAK)
-  assert.equal(route(q, "d=e rw=0 c=0.8").route, WEAK)
+  assert.equal(route(q, "d=e rw=0 c=0.9").route, RESPONSE)
+  assert.equal(route(q, "d=e rw=0 c=0.8").route, RESPONSE)
   // medium questions are weak too: no third route
-  assert.equal(route("объясни разницу между оптимистичной и пессимистичной блокировкой", "d=e rw=0 c=0.9").route, WEAK)
-  assert.equal(route("почему небо синее", "d=m rw=0 c=0.9").route, WEAK)
+  assert.equal(route("объясни разницу между оптимистичной и пессимистичной блокировкой", "d=e rw=0 c=0.9").route, RESPONSE)
+  assert.equal(route("почему небо синее", "d=m rw=0 c=0.9").route, RESPONSE)
   // low confidence → strong
   assert.deepEqual(route(q, "d=e rw=0 c=0.79").reasons, ["low-confidence"])
   assert.equal(route(q, "d=e rw=0 c=0.79").route, HARNESS)
@@ -165,14 +165,14 @@ test("decision table (binary): weak only for easy ∧ rw=0 (model and heuristic)
   }
   // difficulty is the model's call alone: a long "heavy-looking" text the model calls easy stays weak
   const long = "Объясни подробно, почему " + "очень ".repeat(90) + "важно сравнить три стратегии и обосновать выбор?"
-  assert.equal(route(long, "d=e rw=0 c=0.95").route, WEAK)
+  assert.equal(route(long, "d=e rw=0 c=0.95").route, RESPONSE)
   // questions about this chat / earlier work stay with the orchestrator
   // (the classifier's call since the `context-ref` veto went: its prompt says such questions are rw=1)
   assert.equal(route("что ты сделал?", "d=e rw=1 c=0.95").route, HARNESS)
-  assert.equal(route("что ты сделал?", "d=e rw=0 c=0.95").route, WEAK)
+  assert.equal(route("что ты сделал?", "d=e rw=0 c=0.95").route, RESPONSE)
   // the threshold is configurable
   assert.equal(route(q, "d=e rw=0 c=0.85", { cfg: { tauWeak: 0.9 } }).route, HARNESS)
-  assert.equal(route(q, "d=e rw=0 c=0.6", { cfg: { tauWeak: 0.5 } }).route, WEAK)
+  assert.equal(route(q, "d=e rw=0 c=0.6", { cfg: { tauWeak: 0.5 } }).route, RESPONSE)
 })
 
 test("follow-ups: confirmation / anaphora after a non-weak turn never goes weak; complaint after a weak turn → harness", () => {
@@ -181,43 +181,43 @@ test("follow-ups: confirmation / anaphora after a non-weak turn never goes weak;
   assert.deepEqual(route("а почему второй вариант?", LIGHT, afterHarness).reasons, ["followup"])
   assert.equal(route("а почему второй вариант?", LIGHT, afterHarness).route, HARNESS)
   // the same words with no previous turn are an ordinary message
-  assert.equal(route("ok", LIGHT).route, WEAK)
+  assert.equal(route("ok", LIGHT).route, RESPONSE)
   // after a weak turn a light follow-up may stay weak, a complaint may not
-  assert.equal(route("а в милях?", LIGHT, { prev: { route: WEAK } }).route, WEAK)
-  const bad = route("неправильно, ещё раз", LIGHT, { prev: { route: WEAK } })
+  assert.equal(route("а в милях?", LIGHT, { prev: { route: RESPONSE } }).route, RESPONSE)
+  const bad = route("неправильно, ещё раз", LIGHT, { prev: { route: RESPONSE } })
   assert.equal(bad.source, "rule:negative-followup")
   assert.equal(bad.f.negFollow, true)
 })
 
 test("route plan: weak by override / switch / stay, lazy restore, manual pick, busy, no weak route", () => {
   const plan = input => core.plan({ mode: "enforce", agent: "auto", ...input })
-  assert.deepEqual(plan({ route: WEAK }), { route: WEAK, actions: ["weak"] })                    // pick on the home provider: nothing switched
-  assert.deepEqual(plan({ route: WEAK, how: "switch" }), { route: WEAK, actions: ["switch", "weak"] })
-  assert.deepEqual(plan({ route: WEAK, how: "stay", owned: true }), { route: WEAK, actions: ["weak"] })
-  assert.deepEqual(plan({ route: WEAK, how: "switch", owned: true }), { route: WEAK, actions: ["switch", "weak"] }) // pick changed
-  assert.deepEqual(plan({ route: WEAK, how: "override", owned: true }), { route: WEAK, actions: ["restore", "weak"] })
+  assert.deepEqual(plan({ route: RESPONSE }), { route: RESPONSE, actions: ["weak"] })                    // pick on the home provider: nothing switched
+  assert.deepEqual(plan({ route: RESPONSE, how: "switch" }), { route: RESPONSE, actions: ["switch", "weak"] })
+  assert.deepEqual(plan({ route: RESPONSE, how: "stay", owned: true }), { route: RESPONSE, actions: ["weak"] })
+  assert.deepEqual(plan({ route: RESPONSE, how: "switch", owned: true }), { route: RESPONSE, actions: ["switch", "weak"] }) // pick changed
+  assert.deepEqual(plan({ route: RESPONSE, how: "override", owned: true }), { route: RESPONSE, actions: ["restore", "weak"] })
   assert.deepEqual(plan({ route: HARNESS }), { route: HARNESS, actions: [] })
   // lazy restore: back to home only when a non-weak message arrives
   assert.deepEqual(plan({ route: HARNESS, owned: true }), { route: HARNESS, actions: ["restore"] })
   // S10: a busy session is never answered weak
-  assert.deepEqual(plan({ route: WEAK, busy: true }), { route: HARNESS, actions: [], note: "busy" })
-  assert.deepEqual(plan({ route: WEAK, busy: true, owned: true, how: "stay" }), { route: HARNESS, actions: ["restore"], note: "busy" })
-  assert.deepEqual(plan({ route: WEAK, how: null }), { route: HARNESS, actions: [], note: "no-weak-route" })
-  assert.deepEqual(plan({ route: WEAK, how: null, owned: true }), { route: HARNESS, actions: ["restore"], note: "no-weak-route" })
+  assert.deepEqual(plan({ route: RESPONSE, busy: true }), { route: HARNESS, actions: [], note: "busy" })
+  assert.deepEqual(plan({ route: RESPONSE, busy: true, owned: true, how: "stay" }), { route: HARNESS, actions: ["restore"], note: "busy" })
+  assert.deepEqual(plan({ route: RESPONSE, how: null }), { route: HARNESS, actions: [], note: "no-weak-route" })
+  assert.deepEqual(plan({ route: RESPONSE, how: null, owned: true }), { route: HARNESS, actions: ["restore"], note: "no-weak-route" })
   // manual pick: any other agent, or a hand-picked model on the home agent → gate off
-  for (const agent of ["chat", "orchestrator", "direct", "build"]) assert.deepEqual(plan({ route: WEAK, agent }), { route: PASS, actions: [], note: "manual-agent" })
+  for (const agent of ["chat", "orchestrator", "direct", "build"]) assert.deepEqual(plan({ route: RESPONSE, agent }), { route: PASS, actions: [], note: "manual-agent" })
   // shadow/off: never an action
-  for (const route of [WEAK, HARNESS]) assert.deepEqual(core.plan({ mode: "shadow", route, agent: "auto", owned: true }).actions, [])
+  for (const route of [RESPONSE, HARNESS]) assert.deepEqual(core.plan({ mode: "shadow", route, agent: "auto", owned: true }).actions, [])
 })
 
 test("classifier prompt: digest = the whole message up to 400 chars, else its first 250 + last 150; one context line, never the conversation", () => {
-  const prompt = core.classifierPrompt("a".repeat(600) + "b".repeat(400), { prevRoute: HARNESS, attach: true })
+  const prompt = core.attentionPrompt("a".repeat(600) + "b".repeat(400), { prevRoute: HARNESS, attach: true })
   assert.match(prompt, /Context: prev_route=harness attach=1 chars=1000/)
   assert.ok(prompt.endsWith(`\n${"a".repeat(250)}\n[…]\n${"b".repeat(150)}`))
   assert.equal(core.digest("x".repeat(400)), "x".repeat(400))
   // an order at the end of a long message is in front of the classifier now
   const tail = "Explain the difference between compiling and interpreting in detail please. ".repeat(6) + "\n\nGiven that, the README should get a new section about it from you."
-  assert.match(core.classifierPrompt(tail, { weakRead: true }), /README should get a new section about it from you\.$/)
+  assert.match(core.attentionPrompt(tail, { weakRead: true }), /README should get a new section about it from you\.$/)
   assert.match(prompt, /exactly one line/)
 })
 
@@ -225,7 +225,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 test("classifier adapter: slow model (3 s) loses the 2 s race → timeout within 2.1 s, signal aborted", async () => {
   let aborted = false
-  const classify = core.makeClassifier({ models: ["p/m"], complete: ({ signal }) => new Promise(resolve => {
+  const classify = core.makeAttention({ models: ["p/m"], complete: ({ signal }) => new Promise(resolve => {
     signal.addEventListener("abort", () => { aborted = true })
     setTimeout(() => resolve("d=l rw=0 c=0.9"), 3000)
   }) })
@@ -243,7 +243,7 @@ test("classifier adapter: slow model (3 s) loses the 2 s race → timeout within
 test("classifier adapter, single-model chain: error and garbage fail at once; LRU answers a repeat with 0 calls", async () => {
   const seen = []
   let reply = async () => "d=l rw=0 c=0.9"
-  const classify = core.makeClassifier({ models: ["p/m"], timeoutMs: 200, complete: input => { seen.push(input.model); return reply(input) } })
+  const classify = core.makeAttention({ models: ["p/m"], timeoutMs: 200, complete: input => { seen.push(input.model); return reply(input) } })
   const first = await classify("same message")
   assert.deepEqual(first.verdict, { d: "e", rw: 0, c: 0.9 })
   assert.equal(first.cached, false)
@@ -259,14 +259,14 @@ test("classifier adapter, single-model chain: error and garbage fail at once; LR
   assert.deepEqual((await classify("other 3")).verdict, { d: "h", rw: 0, c: 0.8 })
   assert.equal(classify.stats.hits, 1)
   // no model configured → disabled → harness
-  assert.equal((await core.makeClassifier({ models: [], complete: reply })("x")).fail, "disabled")
+  assert.equal((await core.makeAttention({ models: [], complete: reply })("x")).fail, "disabled")
   // an erroring model cools down: the next message does not pay for it again
   let boomCalls = 0
-  const flaky = core.makeClassifier({ models: ["p/m"], complete: async () => { boomCalls++; throw new Error("boom") } })
+  const flaky = core.makeAttention({ models: ["p/m"], complete: async () => { boomCalls++; throw new Error("boom") } })
   assert.equal((await flaky("a")).fail, "error")
   assert.equal((await flaky("b")).fail, "paused")
   assert.equal(boomCalls, 1)
-  const sync = core.makeClassifier({ models: ["p/m"], complete: () => { throw new Error("sync boom") } })
+  const sync = core.makeAttention({ models: ["p/m"], complete: () => { throw new Error("sync boom") } })
   assert.equal((await sync("a")).fail, "error")
   await sleep(5)
 })
@@ -274,7 +274,7 @@ test("classifier adapter, single-model chain: error and garbage fail at once; LR
 test("classifier chain: primary → fallback → harness inside one budget; paused primary is skipped at once", async () => {
   const seen = []
   const replies = { "o/luna#none": async () => { throw new Error("usage limit") }, "c/luna#low": async () => "d=l rw=0 c=0.9" }
-  const make = extra => core.makeClassifier({ models: ["o/luna#none", "c/luna#low"], timeoutMs: 200, complete: input => { seen.push(input.model); return replies[input.model](input) }, ...extra })
+  const make = extra => core.makeAttention({ models: ["o/luna#none", "c/luna#low"], timeoutMs: 200, complete: input => { seen.push(input.model); return replies[input.model](input) }, ...extra })
   // primary errors → fallback answers
   let classify = make()
   let out = await classify("m1")
@@ -339,7 +339,7 @@ test("classifier chain: primary → fallback → harness inside one budget; paus
 
 test("LRU is bounded", async () => {
   let calls = 0
-  const classify = core.makeClassifier({ models: ["p/m"], lruSize: 2, complete: async () => { calls++; return "d=l rw=0 c=0.9" } })
+  const classify = core.makeAttention({ models: ["p/m"], lruSize: 2, complete: async () => { calls++; return "d=l rw=0 c=0.9" } })
   await classify("a"); await classify("b"); await classify("c") // evicts a
   await classify("b"); await classify("c")
   assert.equal(calls, 3)
@@ -349,8 +349,8 @@ test("LRU is bounded", async () => {
 
 test("confusion: agreement, unsafe and file→weak counts", () => {
   const out = core.confusion([
-    { want: WEAK, got: WEAK, rw: 0 }, { want: WEAK, got: HARNESS, rw: 0 }, { want: HARNESS, got: HARNESS, rw: 0 },
-    { want: HARNESS, got: HARNESS, rw: 1 }, { want: HARNESS, got: WEAK, rw: 1 }, { want: HARNESS, got: WEAK, rw: 0 },
+    { want: RESPONSE, got: RESPONSE, rw: 0 }, { want: RESPONSE, got: HARNESS, rw: 0 }, { want: HARNESS, got: HARNESS, rw: 0 },
+    { want: HARNESS, got: HARNESS, rw: 1 }, { want: HARNESS, got: RESPONSE, rw: 1 }, { want: HARNESS, got: RESPONSE, rw: 0 },
   ])
   assert.equal(out.total, 6)
   assert.equal(out.agree, 3)
@@ -358,15 +358,15 @@ test("confusion: agreement, unsafe and file→weak counts", () => {
   assert.equal(out.fileToWeak, 1)
   assert.equal(out.recallWeak, 0.5)
   assert.equal(out.recallHarness, 0.5)
-  assert.equal(out.matrix[HARNESS][WEAK], 2)
+  assert.equal(out.matrix[HARNESS][RESPONSE], 2)
 })
 
 test("weakRead boundary: rw=r is weak only with the flag; paths and project words stop forcing strong, write/act verbs still do", () => {
   assert.deepEqual(core.parseVerdict("k=q d=e rw=r c=0.9"), { k: "q", d: "e", rw: "r", c: 0.9 })
-  const route = (text, verdict, weakRead) => core.routeText(text, core.parseVerdict(verdict), { cfg: { weakRead } }).route
+  const route = (text, verdict, responseRead) => core.routeText(text, core.parseVerdict(verdict), { cfg: { weakRead: responseRead } }).route
   const read = "k=q d=e rw=r c=0.95"
   for (const text of ["что делает функция parseVerdict в файле plugins/gate-core.mjs?", "какая версия node указана в package.json?", "что лежит в папке runner?", "what's on line 40 of harness/plugins/roles.ts?", "найди, где определена функция heuristic"]) {
-    assert.equal(route(text, read, true), core.WEAK, text)
+    assert.equal(route(text, read, true), core.RESPONSE, text)
     assert.equal(route(text, read, false), core.HARNESS, text)
     assert.equal(route(text, "k=q d=e rw=1 c=0.95", true), core.HARNESS, text) // the classifier says "more than reading"
     assert.equal(route(text, "k=t d=e rw=r c=0.95", true), core.HARNESS, text) // only a question can be weak
@@ -375,10 +375,10 @@ test("weakRead boundary: rw=r is weak only with the flag; paths and project word
   for (const text of ["поправь опечатку в README.md", "fix the typo in the readme", "исправь падающий тест в runner/tests/test_run.py", "добавь флаг --dry-run в runner/bench.py", "обнови CHANGES.md по итогам правок", "запусти тесты", "run the linter", "закоммить изменения", "прочитай README.md и исправь заголовок", "удали файл notes.md", "запиши в notes.md краткое описание функции quote_total", "создай файл plan.md с планом"])
     assert.equal(route(text, read, true), core.HARNESS, text)
   // words about state are the classifier's call (it is told: git, runs, measurements = rw=1)
-  assert.deepEqual([route("покажи последние 5 коммитов", read, true), route("покажи последние 5 коммитов", "k=q d=e rw=1 c=0.95", true)], [core.WEAK, core.HARNESS])
-  assert.match(core.classifierPrompt("x", { weakRead: true }), /rw=<0\|r\|1>/)
-  assert.doesNotMatch(core.classifierPrompt("x"), /rw=<0\|r\|1>/)
-  for (const text of [core.WEAK_PROMPT_READ, core.weakPrompt("opencode-go", { read: true }), core.WEAK_TAIL("Отклик · X", { read: true }), core.WEAK_TAIL("Отклик · X", { capped: true }), core.AUTO_AGENT_RULE_READ, core.classifierPrompt("x", { weakRead: true })])
+  assert.deepEqual([route("покажи последние 5 коммитов", read, true), route("покажи последние 5 коммитов", "k=q d=e rw=1 c=0.95", true)], [core.RESPONSE, core.HARNESS])
+  assert.match(core.attentionPrompt("x", { weakRead: true }), /rw=<0\|r\|1>/)
+  assert.doesNotMatch(core.attentionPrompt("x"), /rw=<0\|r\|1>/)
+  for (const text of [core.RESPONSE_PROMPT_READ, core.responsePrompt("opencode-go", { read: true }), core.RESPONSE_TAIL("Отклик · X", { read: true }), core.RESPONSE_TAIL("Отклик · X", { capped: true }), core.AUTO_AGENT_RULE_READ, core.attentionPrompt("x", { weakRead: true })])
     assert.doesNotMatch(text, /Claude|CLI agent|Anthropic/)
   assert.notEqual(core.AUTO_AGENT_RULE_READ, core.AUTO_AGENT_RULE)
   assert.match(core.AUTO_AGENT_RULE_READ, /by reading project files at most/)
@@ -388,19 +388,19 @@ test("weakRead boundary: rw=r is weak only with the flag; paths and project word
 test("trivial messages (greeting, thanks, bare ack) → weak by rule, before any classifier verdict; a soft work word loses to a sure read-only verdict", () => {
   for (const text of ["Привет!", "привет", "Здравствуйте", "добрый день!", "спасибо", "Спасибо большое!", "ок", "понял, спасибо", "hi", "Hello!", "thanks", "thank you", "got it", "ok"]) {
     const out = core.routeText(text, null, { fail: "error" })
-    assert.deepEqual([out.route, out.source, out.cat], [core.WEAK, "rule:trivial", "question"], text)
-    assert.equal(core.routeHeuristic(text).route, core.WEAK, text)
+    assert.deepEqual([out.route, out.source, out.cat], [core.RESPONSE, "rule:trivial", "question"], text)
+    assert.equal(core.routeHeuristic(text).route, core.RESPONSE, text)
   }
   // an acknowledgement that answers a strong turn is a go-ahead for it; thanks is not
   assert.equal(core.routeText("ок", null, { fail: "error", prev: { route: HARNESS } }).route, HARNESS)
   assert.equal(core.routeText("понял", null, { fail: "error", prev: { route: HARNESS } }).route, HARNESS)
-  assert.equal(core.routeText("спасибо", null, { fail: "error", prev: { route: HARNESS } }).route, core.WEAK)
+  assert.equal(core.routeText("спасибо", null, { fail: "error", prev: { route: HARNESS } }).route, core.RESPONSE)
   for (const text of ["привет, поправь README.md", "спасибо, теперь запусти тесты", "hi, can you fix the build", "ок, делай", "привет! что в файле a.py?"]) assert.notEqual(core.routeText(text, null, { fail: "error" }).source, "rule:trivial", text)
   assert.equal(core.routeText("Привет!", null, { fail: "error", files: [{}] }).route, HARNESS)
   // soft hit: an English work word that is not an order ("the function or test that calls it")
   const usage = "Where is line_amount used in this project? Name every file and the function or test that calls it. Read only, change nothing."
   const cfg = { weakRead: true }, at = verdict => core.routeText(usage, core.parseVerdict(verdict), { cfg })
-  assert.deepEqual([at("k=q d=e rw=r c=0.95").route, at("k=q d=e rw=r c=0.95").h.soft], [core.WEAK, true])
+  assert.deepEqual([at("k=q d=e rw=r c=0.95").route, at("k=q d=e rw=r c=0.95").h.soft], [core.RESPONSE, true])
   assert.deepEqual(at("k=q d=e rw=r c=0.85").reasons, ["heuristic-soft:act"])
   assert.equal(at("k=q d=e rw=1 c=0.95").route, HARNESS)
   assert.equal(core.routeText(usage, null, { fail: "timeout", cfg }).route, HARNESS)

@@ -361,3 +361,10 @@ test("a never-voted proposal may be re-worded (row says why, the old file stays 
   writeFileSync(join(dir, "proposals", "004.md"), "edited")
   assert.match(ester.verify(dir).errors.join(), /proposals\/004\.md does not match/)
 })
+
+test("ballot calls go to the model with its reasoning on: the variant of the Roles row is dropped (routing keeps it); ESTER_BALLOT_REASONING=row keeps it", () => {
+  assert.equal(ester.ballotKey("commandcode/deepseek/deepseek-v4.1-flash-fast#off", undefined), "commandcode/deepseek/deepseek-v4.1-flash-fast")
+  assert.equal(ester.ballotKey("claude-agent/haiku", undefined), "claude-agent/haiku")
+  assert.equal(ester.ballotKey("commandcode/deepseek/deepseek-v4.1-flash-fast#off", "row"), "commandcode/deepseek/deepseek-v4.1-flash-fast#off")
+  assert.match(readFileSync(new URL("../ester/ester.mjs", import.meta.url), "utf8"), /model: core\.ballotKey\(model\), prompt/)
+})

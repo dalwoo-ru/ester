@@ -36,7 +36,7 @@ const ask = async (model, prompt) => {
   if (!jobs) throw new Error("ESTER_BALLOT_JOBS is not set: no way to reach a model")
   mkdirSync(jobs, { recursive: true })
   const id = `b${Date.now()}-${process.pid}-${++seq}`
-  writeFileSync(join(jobs, `${id}.job.json`), JSON.stringify({ id, model, prompt, abortMs: 240000 }))
+  writeFileSync(join(jobs, `${id}.job.json`), JSON.stringify({ id, model: core.ballotKey(model), prompt, abortMs: 240000 }))
   const answer = join(jobs, `${id}.resp.json`)
   const started = Date.now()
   while (!existsSync(answer)) { if (Date.now() - started > 300000) throw new Error("no reply in 300 s"); await new Promise(done => setTimeout(done, 400)) }

@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import * as core from "../plugins/gate-core.mjs"
 
-const { WEAK, HARNESS } = core
+const { RESPONSE, HARNESS } = core
 // route labels of stored rows written before the rename (`weak-direct`, `harness`) are mapped on read
 const oldRoutes = row => { for (const key of ["route", "route_v1", "route_read", "route_3", "prev", "want", "got"]) if (typeof row?.[key] === "string") row[key] = core.normRoute(row[key]); return row }
 export const jsonl = path => readFileSync(path, "utf8").split("\n").filter(line => line.trim()).map(line => oldRoutes(JSON.parse(line)))
@@ -34,7 +34,7 @@ const findTask = (root, id) => {
 // Q2 (2026-12-11): the weak route has no tools → every bench task (files in a repo, answer written to a file) is rw=1 →
 // harness. `route_v1` keeps the c24 label for comparison. Binary gate (2026-12-12): the old `strong-self` label is
 // gone — medium rows → weak-direct, hard rows → harness (= strong); the old label stays in `route_3`.
-const two = row => row.route_oracle === "strong-self" ? (row.difficulty === "hard" ? HARNESS : WEAK) : row.route_oracle
+const two = row => row.route_oracle === "strong-self" ? (row.difficulty === "hard" ? HARNESS : RESPONSE) : row.route_oracle
 export const buildOracle = ({ v1, repo, chat }) => {
   const rows = []
   for (const row of jsonl(v1)) {
@@ -50,7 +50,7 @@ export const buildOracle = ({ v1, repo, chat }) => {
 }
 
 const context = row => ({ prev: row.prev ? { route: row.prev } : undefined, files: row.attach ? [{ name: "attachment" }] : [] })
-export const promptFor = row => core.classifierPrompt(row.text, { prevRoute: row.prev ?? null, attach: Boolean(row.attach) })
+export const promptFor = row => core.attentionPrompt(row.text, { prevRoute: row.prev ?? null, attach: Boolean(row.attach) })
 
 // One fixture row → what the live adapter would have returned: error / lost 2 s race / unparseable → fail → harness.
 export const fromFixture = (call, timeoutMs = core.DEFAULTS.timeoutMs) => {
@@ -95,7 +95,7 @@ const show = (name, result) => {
   console.log(`\n## ${name}  (n=${result.total})`)
   console.log(`agreement ${result.agree}/${result.total} = ${f(result.agreement)} | unsafe(strong→weak) ${result.unsafe} | file(rw=1)→weak ${result.fileToWeak}/${result.rwRows} | recall weak ${f(result.recallWeak)} strong ${f(result.recallHarness)} | fallback ${result.fallback}`)
   console.log(`want\\got      weak  strong`)
-  for (const want of [WEAK, HARNESS]) console.log(`${want.padEnd(12)} ${String(m[want][WEAK]).padStart(5)} ${String(m[want][HARNESS]).padStart(7)}`)
+  for (const want of [RESPONSE, HARNESS]) console.log(`${want.padEnd(12)} ${String(m[want][RESPONSE]).padStart(5)} ${String(m[want][HARNESS]).padStart(7)}`)
   if (result.latency) console.log(`classifier calls ${result.latency.n}: parsed ${result.latency.parsed}, errors ${result.latency.errors}, p50 ${result.latency.p50} ms, p95 ${result.latency.p95} ms, over 2 s ${result.latency.over2s}`)
 }
 
@@ -146,7 +146,7 @@ const main = (argv) => {
     const options = { prev: prev ? { route: prev } : undefined }
     const out = verdictText ? core.routeText(text, core.parseVerdict(verdictText), { ...options, fail: core.parseVerdict(verdictText) ? undefined : "parse" }) : core.routeHeuristic(text, options)
     console.log(JSON.stringify({ route: out.route, source: out.source, reasons: out.reasons, hard: out.hard, heuristic: out.h,
-      features: Object.fromEntries(Object.entries(out.f).filter(([, value]) => value)), prompt: core.classifierPrompt(text, { prevRoute: prev }) }, null, 1))
+      features: Object.fromEntries(Object.entries(out.f).filter(([, value]) => value)), prompt: core.attentionPrompt(text, { prevRoute: prev }) }, null, 1))
   } else {
     console.error("usage: gate-replay.mjs build|job|replay|explain … (see the file header)")
     process.exitCode = 2

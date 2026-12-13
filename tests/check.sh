@@ -20,8 +20,9 @@ python3 -m unittest discover -s skills/loop/tests -q
 repo="$(cd "$here/../../.." && pwd)"
 if [ -d "$repo/runner/tests" ]; then (cd "$repo" && python3 -m unittest discover -s runner/tests -q); fi
 if [ -f "$HOME/.config/opencode/plugins/gate.ts" ]; then
-  diff -qr agents "$HOME/.config/opencode/agents"
-  for file in roles.ts model-probe.ts ctx-gate.ts gate.ts gate-core.mjs; do cmp -s "plugins/$file" "$HOME/.config/opencode/plugins/$file"; done
+  # the live folder keeps the earlier primary `orchestrator.md` (default_agent there still names it): not a difference
+  diff -qr -x orchestrator.md agents "$HOME/.config/opencode/agents"
+  for file in roles.ts model-probe.ts ctx-gate.ts gate.ts gate-core.mjs ester-core.mjs; do cmp -s "plugins/$file" "$HOME/.config/opencode/plugins/$file"; done
   echo "Deployed agents and plugins match the variant"
 else
   echo "Variant not deployed: deployed-config comparison skipped"

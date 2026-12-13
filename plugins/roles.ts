@@ -41,8 +41,12 @@ const ORCHESTRATOR_AGENT = "orchestrate" // c25: the manual primary is `orchestr
 // c25 gatekeeper: `auto` = the orchestrator under the one-agent mode (same role); plugins/gate.ts routes each of its
 // messages under the hood. A weak turn = one request of an `auto` session answered by a weak model with no tools.
 const AUTO_AGENT = "auto"
-const isOrchestratorAgent = (agent: string | undefined) => agent === ORCHESTRATOR_AGENT || agent === AUTO_AGENT
-const gateWeakTurn = (sessionID: string) => {
+// `orchestrator` as the agent of a session = the primary of the days before `orchestrate` (stored sessions, a config
+// whose `default_agent` still names it, an agent file kept beside the new one): the same role, so such a session works
+// as it did. The Roles row of that name is never the agent of a session.
+const LEGACY_ORCHESTRATOR_AGENT = "orchestrator"
+const isOrchestratorAgent = (agent: string | undefined) => agent === ORCHESTRATOR_AGENT || agent === AUTO_AGENT || agent === LEGACY_ORCHESTRATOR_AGENT
+const gateResponseTurn = (sessionID: string) => {
   try { return (globalThis as { __gateRole?: (sessionID: string) => string | undefined }).__gateRole?.(sessionID) === "weak" } catch { return false }
 }
 
@@ -74,14 +78,14 @@ const DENY_CONTEXT =
   "Orchestrator may not use context-mode → reading/search, edits to builder (`subagent`)."
 const DENY_ENV = "Access to secret env files denied."
 // c25 gatekeeper, GATE_WEAK_READ: the tools a weak turn keeps = the only actions it may take (set by plugins/gate.ts).
-const gateWeakTools = () => { try { const set = (globalThis as { __gateWeakTools?: Set<string> }).__gateWeakTools; return set instanceof Set ? set : undefined } catch { return undefined } }
-const DENY_WEAK_ACTION = "This turn is read-only (read, grep, glob, list): no edits, commands, web or delegation."
-const DENY_WEAK_ALL = "This turn has no tools: answer from the conversation and your own knowledge."
-const NO_WEAK_TOOLS: ReadonlySet<string> = new Set()
+const gateResponseTools = () => { try { const set = (globalThis as { __gateWeakTools?: Set<string> }).__gateWeakTools; return set instanceof Set ? set : undefined } catch { return undefined } }
+const DENY_RESPONSE_ACTION = "This turn is read-only (read, grep, glob, list): no edits, commands, web or delegation."
+const DENY_RESPONSE_ALL = "This turn has no tools: answer from the conversation and your own knowledge."
+const NO_RESPONSE_TOOLS: ReadonlySet<string> = new Set()
 // The improvement loop is the orchestrator's: a weak turn never looks into `loop/**` of any project. A refusal tells
 // plugins/gate.ts, which hands the turn over to the orchestrator when it ends (ledger `weak-loop`).
-const DENY_WEAK_LOOP = "The loop/ folder is read only by the orchestrator: reply with the hand-over line, this message goes to it."
-const gateWeakLoopDenied = (sessionID: string, action: string) => { try { (globalThis as { __gateWeakLoopDenied?: (sessionID: string, action: string) => void }).__gateWeakLoopDenied?.(sessionID, action) } catch {} }
+const DENY_RESPONSE_LOOP = "The loop/ folder is read only by the orchestrator: reply with the hand-over line, this message goes to it."
+const gateResponseLoopDenied = (sessionID: string, action: string) => { try { (globalThis as { __gateWeakLoopDenied?: (sessionID: string, action: string) => void }).__gateWeakLoopDenied?.(sessionID, action) } catch {} }
 const LOOP_PATTERN = /(?:^|[\/{,(|])loop(?:$|[\/},)|])/
 const loopTarget = (directory: string, path: string) => {
   try { return realpathLoose(resolve(directory, expandHome(path))) === realpathLoose(resolve(directory, "loop")) || inProjectLoop(directory, expandHome(path)) } catch { return false }
@@ -1199,7 +1203,7 @@ export default Plugin.define({
         if (lean !== part.text) part.text = lean
       }
       if (agent === undefined) return
-      if (event.agent === AUTO_AGENT && gateWeakTurn(event.sessionID)) {
+      if (event.agent === AUTO_AGENT && gateResponseTurn(event.sessionID)) {
         // c25 gatekeeper weak turn: no role block, no skills list. The tool list of the request is cut in ONE place,
         // plugins/gate.ts (it runs first and knows the step cap); what a weak turn may DO is the permission hook below.
         for (const part of event.system) {
@@ -1530,15 +1534,15 @@ export default Plugin.define({
     await ctx.permission.hook("evaluate", async (event) => {
       const { action, resources, sessionID } = event
       const agent = await currentAgent(sessionID, event.agent)
-      const weakTools = agent === AUTO_AGENT && gateWeakTurn(sessionID) ? gateWeakTools() ?? NO_WEAK_TOOLS : undefined
-      if (weakTools) {
+      const responseTools = agent === AUTO_AGENT && gateResponseTurn(sessionID) ? gateResponseTools() ?? NO_RESPONSE_TOOLS : undefined
+      if (responseTools) {
         // c25 gatekeeper weak turn, ALWAYS (with file reading or without): only the actions the turn keeps, and those on
         // anything but secret files (the same test as for builders, plus search patterns that name a secret file);
         // every other action is refused. Without GATE_WEAK_READ the turn keeps nothing → every action is refused.
-        const loop = weakTools.has(action) && resources.some((r) => typeof r === "string" && (loopTarget(ctx.location.directory, r) || (action !== "read" && LOOP_PATTERN.test(r))))
-        if (loop) gateWeakLoopDenied(sessionID, action)
-        const message = !weakTools.has(action) ? (weakTools.size ? DENY_WEAK_ACTION : DENY_WEAK_ALL)
-          : loop ? DENY_WEAK_LOOP
+        const loop = responseTools.has(action) && resources.some((r) => typeof r === "string" && (loopTarget(ctx.location.directory, r) || (action !== "read" && LOOP_PATTERN.test(r))))
+        if (loop) gateResponseLoopDenied(sessionID, action)
+        const message = !responseTools.has(action) ? (responseTools.size ? DENY_RESPONSE_ACTION : DENY_RESPONSE_ALL)
+          : loop ? DENY_RESPONSE_LOOP
           : (action === "read" && !resources.length) || resources.some((r) => typeof r !== "string" || envTarget(ctx.location.directory, r)) ? DENY_ENV : undefined
         if (!message) return
         event.effect = "deny"
@@ -1577,12 +1581,12 @@ export default Plugin.define({
     await ctx.tool.hook("execute.before", async (event) => {
       const agent = await currentAgent(event.sessionID, event.agent)
       // weak turn: a search rooted in `loop/` (the `path` argument is not a permission resource) is refused here
-      if ((event.tool === "grep" || event.tool === "glob") && agent === AUTO_AGENT && gateWeakTurn(event.sessionID)) {
+      if ((event.tool === "grep" || event.tool === "glob") && agent === AUTO_AGENT && gateResponseTurn(event.sessionID)) {
         const path = (event.input as { path?: unknown } | undefined)?.path
         if (typeof path === "string" && loopTarget(ctx.location.directory, path)) {
-          gateWeakLoopDenied(event.sessionID, event.tool)
+          gateResponseLoopDenied(event.sessionID, event.tool)
           log(`deny weak session=${event.sessionID} action=${event.tool} resources=${path} (loop)`)
-          throw new Error(DENY_WEAK_LOOP)
+          throw new Error(DENY_RESPONSE_LOOP)
         }
       }
       if (event.tool === "subagent") {
@@ -1643,7 +1647,7 @@ export default Plugin.define({
         if (event.status !== "completed" || event.tool === "skill" || event.tool === "question") return
         // c25 gatekeeper weak turn with file reading: a search over the tree must not hand out lines of secret files
         // (the read of such a file is refused by the permission hook; grep walks into them on its own).
-        if (event.tool === "grep" && agent === AUTO_AGENT && gateWeakTurn(event.sessionID) && gateWeakTools()) {
+        if (event.tool === "grep" && agent === AUTO_AGENT && gateResponseTurn(event.sessionID) && gateResponseTools()) {
           const base = typeof (event.input as { path?: unknown })?.path === "string" ? (event.input as { path: string }).path : ctx.location.directory
           // lines of `loop/**` are not handed out either (a search from the project root walks into it): hidden + hand-over
           const inLoop = (path: unknown) => typeof path === "string" && (loopTarget(base, path) || loopTarget(ctx.location.directory, resolve(base, path)))
@@ -1651,7 +1655,7 @@ export default Plugin.define({
           const rows = (event.result as { output?: unknown })?.output
           if (Array.isArray(rows)) {
             const kept = rows.filter((row) => !secret(row?.entry?.path)), hidden = rows.length - kept.length
-            if (rows.some((row) => inLoop(row?.entry?.path))) gateWeakLoopDenied(event.sessionID, "grep")
+            if (rows.some((row) => inLoop(row?.entry?.path))) gateResponseLoopDenied(event.sessionID, "grep")
             if (hidden || secret(base)) {
               const files = new Map<string, string[]>()
               for (const row of secret(base) ? [] : kept) {

@@ -15,7 +15,7 @@ const body = text => text.split("---").slice(2).join("---")
 
 test("no third route: no strong-self, no ROUTE=self tag, no general role anywhere in the gate", () => {
   assert.doesNotMatch(sources, /strong-self|ROUTE=self|SELF_TAG|GENERAL_PROMPT|__harnessBuilderPick/)
-  assert.deepEqual(Object.keys(core.ROLE), [core.WEAK, core.HARNESS])
+  assert.deepEqual(Object.keys(core.ROLE), [core.RESPONSE, core.HARNESS])
   assert.equal(core.SELF, undefined)
 })
 
@@ -37,8 +37,8 @@ test("hard question = the same orchestrator request as a work order: text, syste
 test("control: hard rule and classifier failure are plain orchestrator turns too", async () => {
   const cases = [["запусти тесты", () => "d=e rw=0 c=0.99"], ["Loop watchdog: объясни CAP-теорему", () => "d=e rw=0 c=0.9"],
     ["объясни CAP-теорему на примере", () => { throw new Error("down") }], ["объясни CAP-теорему на примере", () => "medium"]]
-  for (const [text, classifier] of cases) {
-    const gate = await rig({ classifier })
+  for (const [text, attention] of cases) {
+    const gate = await rig({ classifier: attention })
     const { event, during } = await gate.turn("human", text)
     assert.equal(event.prompt.text, text)
     assert.equal(event.metadata.gate.route, "deep")
