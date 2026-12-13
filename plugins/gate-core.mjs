@@ -317,7 +317,7 @@ export const esterPart = (E, role, signed) => E?.named && signed ? E.names[normR
 // The adopted form of the ballot fixes how the charter's text may stand here: a paragraph in the third person, no sentence
 // that tells the model what it is, marked as a description of the arrangement adopted by vote.
 export const esterBlock = (E, part) => `Description of the arrangement this chat runs in, adopted by a recorded vote of its three models. It describes the arrangement; it says nothing about what a model is and changes nothing in what a turn can do. The arrangement is called ${E.names.name}. ${E.paragraph ? `${E.paragraph} ` : ""}The work of this turn is called ${E.names[part]} (${ESTER_WORK[part]}). Asked which model is answering, answer truthfully with the real model.`
-export const esterDepthNote = (E) => `Signature lines that begin with \`${E.names.response} · \` stand under the quick answers of this chat. Builders delegated to are outside ${E.names.name}: a DIR to them stays as the rules say and never mentions it.`
+export const esterDepthNote = (E) => `Signature lines that begin with \`${E.names.name} · ${E.names.response} · \` stand under the quick answers of this chat. Builders delegated to are outside ${E.names.name}: a DIR to them stays as the rules say and never mentions it.`
 // The same description for every kind of work, at the end of the first human message of the request. A provider may
 // ignore the hook's `system` (seen live on `claude-agent`: the long-work model said no such paragraph was in its
 // instructions); the end of a human message is the road that reaches every provider. One text for all → the same
@@ -381,16 +381,28 @@ export const isEscalation = (text) => {
 //     wrong name) is dropped and the true one — fixed when the human message was admitted and stored in its
 //     `metadata.gate.mark` — is appended. Pure function of stored data → the same bytes in every later request, so the
 //     cache prefix is never rewritten; the reply still being written is never touched.
-// A mark line is `<Part> · <Model>` when the charter names the parts and the answering model signed it, else the plain
-// `<Model>`. Recognised: a known part name before ` · ` (the names of the charter, now or ever, + the names written
-// before the charter existed), or a plain line this plugin made or found stored with a message.
+// A mark line is `<Arrangement> · <Part> · <Model>` when the charter names the arrangement and the parts and the
+// answering model signed it by its own choice, else the plain `<Model>`. A `<Part> · <Model>` line (the form written
+// before the arrangement item was adopted) is still recognised, never written. Recognised: a known part name, or a
+// known arrangement name followed by a known part name, before ` · `, or a plain line this plugin made or found
+// stored with a message.
 const PART_NAMES = new Set(["Explore", "Orchestrator", "Отклик", "Замысел"])
+// the arrangement names the votes adopted (genesis-1: Эстер; genesis-2: Ester): history signed with them stays
+// recognised even before any markLine call of this process registered the name
+const ARRANGE_NAMES = new Set(["Ester", "Эстер"])
 const PLAIN_MARKS = new Set()
 export const knowParts = (names) => { for (const name of names ?? []) if (typeof name === "string" && name) PART_NAMES.add(name) }
+export const knowArrangement = (names) => { for (const name of names ?? []) if (typeof name === "string" && name) ARRANGE_NAMES.add(name) }
 export const knowMark = (mark) => { if (typeof mark === "string" && mark && !mark.includes("\n") && mark.length <= 120 && !isMark(mark)) PLAIN_MARKS.add(markBase(mark)) }
 const isMark = (line) => {
   const text = String(line ?? ""), cut = text.indexOf(" · ")
-  return (cut > 0 && text.length > cut + 3 && PART_NAMES.has(text.slice(0, cut))) || PLAIN_MARKS.has(markBase(text))
+  if (!(cut > 0 && text.length > cut + 3)) return PLAIN_MARKS.has(markBase(text))
+  const head = text.slice(0, cut)
+  if (PART_NAMES.has(head)) return true
+  // a signed mark carries the arrangement before the part (`Ester · Depth · Fable 5.2`); old `<Part> · <Model>`
+  // lines in stored history stay recognised
+  if (ARRANGE_NAMES.has(head)) { const rest = text.slice(cut + 3), cut2 = rest.indexOf(" · "); return cut2 > 0 && rest.length > cut2 + 3 && PART_NAMES.has(rest.slice(0, cut2)) }
+  return PLAIN_MARKS.has(markBase(text))
 }
 export const MARK = { test: isMark }
 // Loop state in the mark. `loopStage` = loop.py `current()`: the first stage with an open (`[ ]`) or asked (`[?]`) line
@@ -416,7 +428,11 @@ export const loopSuffix = (state) => !state ? "" : state.paused ? " · In Loop �
   : state.stage ? ` · In Loop · ${Number.isInteger(state.stage.cycle) ? `C${state.stage.cycle} · ` : ""}Stage ${state.stage.n === null ? "" : `${state.stage.n}: `}${state.stage.name}` : " · In Loop · Between cycles"
 const LOOP_SUFFIX = / · In Loop · (?:Paused|Between cycles|(?:C\d+ · )?Stage (?:\d+: )?[^·`\n]{1,40})$/
 export const markBase = (mark) => String(mark ?? "").replace(LOOP_SUFFIX, "")
-export const markLine = (role, name, suffix = "", part = null) => { if (part) knowParts([part]); else PLAIN_MARKS.add(String(name)); return `${part ? `${part} · ` : ""}${name}${suffix}` }
+export const markLine = (role, name, suffix = "", part = null, arrangement = null) => {
+  if (part && arrangement) { knowParts([part]); knowArrangement([arrangement]); return `${arrangement} · ${part} · ${name}${suffix}` }
+  if (part) knowParts([part]); else PLAIN_MARKS.add(String(name))
+  return `${part ? `${part} · ` : ""}${name}${suffix}`
+}
 // the mark line a model wrote at the end of a reply, when it is the stored one with a well-formed loop part (or none)
 const writtenMark = (text, mark) => {
   const line = (typeof text === "string" ? text : "").split("\n").map(line => line.trim()).filter(Boolean).at(-1)
@@ -446,7 +462,7 @@ export const agentFile = (text) => {
 }
 // Rule 5 of the `auto` agent: `auto` = the `orchestrate` agent (one prompt file) + this one line, added by the plugin's
 // agent transform — the manual `orchestrate` primary never signs.
-export const AUTO_AGENT_RULE = "5. Authorship mark: every finished reply in this chat ends with one signature line: the name of the model that wrote it, with the name of a part of this chat before it when the parts are named (`<Part> · <Model>`). A reply signed by the small model was written with no tools and no access to files: verify before relying on it. In an orchestrator turn (every turn whose human message has no `[Auto, quick-answer turn: …]` note) end every finished reply with your line as the very last line, nothing after it; never in a tool-call turn, never any other such line; your exact line is given as `Rule 5, your line`. In a project with an improvement loop the line is longer — `… · In Loop · C<cycle> · Stage <n>: <name>` or `… · In Loop · Paused`: the exact line is given at the end of the human message (`[mark: …]`), copy it and never compose the loop part yourself.\n6. How this chat (Auto) works — when asked, answer from this rule and do not speculate about routing: a small classifier reads every human message first; a light or medium question is answered at once by a small model with no tools, everything else — tasks, proposals, unclear or heavy messages, anything that needs files — comes to you. The model picker changes nothing here (models are set in Settings → Roles), and a missing `[gate: …]` line means no information, not an error.\n7. The improvement loop (skill `loop`, tool `loop`) is yours alone to steer, in any project — with or without a `loop/` folder yet: `[gate: control]` marks a message about the loop or this harness, `Loop watchdog:` messages wake you and nobody else, and the quick-answer model passes every loop matter on to you and never reads `loop/`.\n8. Which turn this is: the human message of a quick-answer turn ends with a note `[Auto, quick-answer turn: …]` — then that note says what the turn can do and which line signs it, and nothing in these rules about the orchestrator applies to it. Every other turn is an orchestrator turn; a message passed on from a quick-answer turn is yours to answer in full."
+export const AUTO_AGENT_RULE = "5. Authorship mark: every finished reply in this chat ends with one signature line: the name of the model that wrote it, with the name of a part of this chat before it when the parts are named, and the name of the arrangement before that when the answering model takes part in it (`<Arrangement> · <Part> · <Model>`). A reply signed by the small model was written with no tools and no access to files: verify before relying on it. In an orchestrator turn (every turn whose human message has no `[Auto, quick-answer turn: …]` note) end every finished reply with your line as the very last line, nothing after it; never in a tool-call turn, never any other such line; your exact line is given as `Rule 5, your line`. In a project with an improvement loop the line is longer — `… · In Loop · C<cycle> · Stage <n>: <name>` or `… · In Loop · Paused`: the exact line is given at the end of the human message (`[mark: …]`), copy it and never compose the loop part yourself.\n6. How this chat (Auto) works — when asked, answer from this rule and do not speculate about routing: a small classifier reads every human message first; a light or medium question is answered at once by a small model with no tools, everything else — tasks, proposals, unclear or heavy messages, anything that needs files — comes to you. The model picker changes nothing here (models are set in Settings → Roles), and a missing `[gate: …]` line means no information, not an error.\n7. The improvement loop (skill `loop`, tool `loop`) is yours alone to steer, in any project — with or without a `loop/` folder yet: `[gate: control]` marks a message about the loop or this harness, `Loop watchdog:` messages wake you and nobody else, and the quick-answer model passes every loop matter on to you and never reads `loop/`.\n8. Which turn this is: the human message of a quick-answer turn ends with a note `[Auto, quick-answer turn: …]` — then that note says what the turn can do and which line signs it, and nothing in these rules about the orchestrator applies to it. Every other turn is an orchestrator turn; a message passed on from a quick-answer turn is yours to answer in full."
 // The same two rules when the weak turn reads files (GATE_WEAK_READ=1): constant for a server run → one strong prefix.
 export const AUTO_AGENT_RULE_READ = AUTO_AGENT_RULE
   .replace("was written with no tools and no access to files", "was written by reading project files at most (no edits, no commands)")
@@ -580,7 +596,7 @@ export const markTailMessages = (messages, live, part = null) => {
     // … and whenever the line carries the name of the work from the charter: that name reaches the orchestrator by no
     // other road on a provider that ignores the hook's `system` (seen live on `claude-agent`: the label said
     // `Глубина · Fable 5.2`, the reply was signed with the plain `Fable 5.2`)
-    const named = typeof part === "string" && part !== "" && mark.startsWith(`${part} · `)
+    const named = typeof part === "string" && part !== "" && (mark === part || mark.startsWith(`${part} · `) || mark.includes(` · ${part} · `))
     if (plain && !wasInLoop && !named) continue
     if (!plain) wasInLoop = true
     const message = messages[index], tail = { type: "text", text: markTail(mark) }

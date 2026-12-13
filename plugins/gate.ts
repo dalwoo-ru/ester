@@ -214,7 +214,8 @@ export default Plugin.define({
       if (!esterNow.ok) { const key = JSON.stringify(esterNow.errors ?? []); if (!esterSeen.has(key)) { esterSeen.add(key); ledger({ at: "ester-tamper", errors: (esterNow.errors ?? []).slice(0, 5) }) } }
       return esterNow
     }
-    // the part name of a role for the model that answers: only with a named charter that this exact model signed
+    // the part name of a role for the model that answers: only with a named charter that this exact model signed.
+    // A signed model takes part in the arrangement by its own choice: its mark carries the arrangement's name too.
     const partOf = (role: string, key: string | null | undefined, name?: string) => {
       const E = esterState()
       // the display name is compared only when it is a real one: while the catalog is not loaded yet the "name" is the
@@ -222,7 +223,8 @@ export default Plugin.define({
       // `fable`, reply signed with the plain model name for the first minute)
       const path = String(key ?? "").split("#")[0], real = name && name !== path.slice(path.lastIndexOf("/") + 1) ? name : undefined
       const signed = E.signed === "*" || ester.isSigned(E, String(key ?? ""), real)
-      return core.esterPart(E, role, signed)
+      const part = core.esterPart(E, role, signed)
+      return { part, arrangement: part ? E.names.name : null }
     }
     const nameOf = async (key: string | null | undefined) => {
       const path = (key ?? "").split("#")[0]
@@ -458,7 +460,7 @@ export default Plugin.define({
       let verdict = null, fail: string | undefined, call: any = null
       if (!hard && !f.trivial) {
         await roleRows()
-        const glance = partOf("attention", roles.classifier ?? core.DEFAULTS.models?.[0]) ? `${core.esterGlance(esterState())}\n` : ""
+        const glance = partOf("attention", roles.classifier ?? core.DEFAULTS.models?.[0]).part ? `${core.esterGlance(esterState())}\n` : ""
         call = await classify(glance + core.attentionPrompt(input.text, { prevRoute: prev?.route, attach: f.attach, weakRead: cfg.weakRead, loopActive: input.loopActive }))
         verdict = call.verdict
         fail = call.fail
@@ -621,8 +623,8 @@ export default Plugin.define({
           if (loopWord === "goal" || loopWord === "resume") direct(sessionID, directory, true, `/loop ${loopWord}`)
           else if (loopWord === "clear") direct(sessionID, directory, false, "/loop clear")
           const byName = await nameOf(by)
-          const part = partOf(core.ROLE[route], by, byName)
-          const mark = core.markLine(core.ROLE[route], byName, loopSuffixOf(sessionID, directory), part)
+          const { part, arrangement } = partOf(core.ROLE[route], by, byName)
+          const mark = core.markLine(core.ROLE[route], byName, loopSuffixOf(sessionID, directory), part, arrangement)
           // a message about the loop in a session that does not direct it: the orchestrator is told who does (request-only tail)
           let elsewhere: { id: string; title?: string } | undefined
           const director = directorOf(directory)
@@ -700,10 +702,10 @@ export default Plugin.define({
             // the picker entry `<provider>/auto` is not a model: it runs the model of the orchestrator row, and consent
             // is bound to that model (seen live: the label said `Глубина · Fable 5.2`, the rule-5 line plain `Fable 5.2`)
             const signKey = isAuto(depthKey) ? (await homeKey()) ?? depthKey : depthKey
-            const deep = partOf("deep", signKey, isAuto(depthKey) ? await nameOf(signKey) : depthName)
+            const { part: deep, arrangement: deepArrangement } = partOf("deep", signKey, isAuto(depthKey) ? await nameOf(signKey) : depthName)
             // a named charter and a strong model that is not on it: said once per model in the decision log
             if (!deep && esterState().named && !esterSeen.has(`unsigned ${depthKey}`)) { esterSeen.add(`unsigned ${depthKey}`); ledger({ at: "ester-unsigned", role: "deep", model: depthKey, asked: signKey, name: depthName, signed: Object.keys(esterState().signed ?? {}) }) }
-            const line = core.markLine("deep", depthName, "", deep)
+            const line = core.markLine("deep", depthName, "", deep, deepArrangement)
             if (deep) core.esterMessages(event.messages, esterState()) // the charter's paragraph, by the road that reaches every provider
             event.system.push({ type: "text", text: core.DEPTH_MARK_RULE(line) + (deep ? `\n\n${core.esterBlock(esterState(), "deep")} ${core.esterDepthNote(esterState())}` : "") })
             // in a loop the line also says where the loop stands NOW: handed over at the end of the human message

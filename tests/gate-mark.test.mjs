@@ -3,11 +3,12 @@ import { test } from "node:test"
 import { rig, core, sleep } from "./gate-rig.mjs"
 
 // Authorship mark (human decision 2026-12-12): each finished reply on `auto` ends with one line `<Role> · <Model>`.
+// A model that takes part in the arrangement signs with the arrangement before the part: `<Arrangement> · <Role> · <Model>`.
 // The model writes it (prompt); the plugin makes what MODELS see exact — see gate-core `markMessages`.
 const user = (text, mark, extra) => ({ role: "user", content: [{ type: "text", text }], metadata: mark === undefined ? extra : { gate: { route: "x", ...(mark ? { mark } : {}) } } })
 const reply = (...parts) => ({ role: "assistant", content: parts.map(part => typeof part === "string" ? { type: "text", text: part } : part) })
 const texts = messages => messages.filter(m => m.role === "assistant").map(m => m.content.at(-1).text ?? m.content.at(-1).type)
-const E = "Отклик · Haiku 4.5", O = "Замысел · Fable 5.2"
+const E = "Эстер · Отклик · Haiku 4.5", O = "Эстер · Замысел · Fable 5.2"
 
 test("mark line: one per finished reply, after everything else (after STATUS: too), from the label of the human message", () => {
   const messages = [user("что такое mutex?", E), reply("Мьютекс — это замок."),
@@ -59,7 +60,7 @@ test("plugin: the label of every enforced message carries the mark (role + catal
   assert.equal(light.metadata.gate.mark, E)
   await gate.resolve("human", "auto")
   const context = await gate.context("human", "auto", { messages: [user("раньше", O), reply("сделано\n\nSTATUS: done"), user("что такое mutex?", E)] })
-  assert.match(context.system[0].text, /End your reply with this exact line, once, as the very last line: `Отклик · Haiku 4\.5`/)
+  assert.match(context.system[0].text, /End your reply with this exact line, once, as the very last line: `Эстер · Отклик · Haiku 4\.5`/)
   assert.equal(context.messages[1].content[0].text, `сделано\n\nSTATUS: done\n\n${O}`)
   await gate.emit("session.execution.succeeded", "human")
   const hard = await gate.send("human", "докажи теорему")
@@ -71,7 +72,7 @@ test("plugin: the label of every enforced message carries the mark (role + catal
   gate.stop()
   // the Roles row decides the name: another explore model → another mark
   const terra = await rig({ catalog, roles: { explore: { providerID: "openai", id: "gpt-6.1-terra" } } })
-  assert.equal((await terra.send("human", "что такое mutex?")).metadata.gate.mark, "Отклик · Terra")
+  assert.equal((await terra.send("human", "что такое mutex?")).metadata.gate.mark, "Эстер · Отклик · Terra")
   terra.stop()
   // other agents: nothing is marked, nothing is stripped
   const off = await rig({ sessions: { human: { agent: "orchestrate" } } })
@@ -111,7 +112,7 @@ test("weak window: a history that does not fit the weak model's window goes stro
   assert.equal((await gate.turn("human", "что такое mutex?")).event.metadata.gate.route, "direct") // size unknown before the first turn ends
   await sleep(20)
   const second = await gate.turn("human", "а семафор?")
-  assert.deepEqual([second.event.metadata.gate.route, gate.decisions()[1].note, second.event.metadata.gate.mark], ["deep", "weak-window", "Замысел · claude-fable-5-2[1m]"])
+  assert.deepEqual([second.event.metadata.gate.route, gate.decisions()[1].note, second.event.metadata.gate.mark], ["deep", "weak-window", "Эстер · Замысел · claude-fable-5-2[1m]"])
   gate.roles.explore = { providerID: "claude-agent", id: "sonnet" }
   await sleep(3100)
   assert.equal((await gate.turn("human", "а монитор?")).event.metadata.gate.route, "direct")

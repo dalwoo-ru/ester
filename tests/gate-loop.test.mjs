@@ -73,7 +73,7 @@ const loopProject = (kind) => {
   if (kind === "paused") writeFileSync(join(dir, "loop", "STOP"), "human\n")
   return dir
 }
-const O = "Замысел · Fable 5.2", E = "Отклик · Haiku 4.5"
+const O = "Эстер · Замысел · Fable 5.2", E = "Эстер · Отклик · Haiku 4.5"
 const user = (text, gate) => ({ role: "user", content: [{ type: "text", text }], ...(gate ? { metadata: { gate } } : {}) })
 const reply = text => ({ role: "assistant", content: [{ type: "text", text }] })
 const tailOf = message => message.content.map(part => part.text).filter(text => /^\[mark: /.test(text))
@@ -82,10 +82,10 @@ test("mark line, pure part: stage = first open line of the earliest unfinished c
   assert.deepEqual(core.loopStage([{ n: 0, text: "## 1 GOAL\n- [x] a" }, { n: 3, text: CYCLE(" ") }]), { cycle: 3, n: 4, name: "Run" })
   assert.deepEqual(core.loopStage([{ n: 0, text: "## 2 METRICS\n- [?] which one" }, { n: 3, text: CYCLE(" ") }]), { cycle: 0, n: 2, name: "Metrics" }) // a re-opened setup goes first
   assert.equal(core.loopStage([{ n: 3, text: "## 7 RETRO\n- [x] a\n- [-] b" }]), null)
-  assert.equal(core.markLine("deep", "Fable 5.2", core.loopSuffix(null), "Замысел"), O)
-  assert.equal(core.markLine("deep", "Fable 5.2", core.loopSuffix({ stage: { cycle: 25, n: 4, name: "Run" } }), "Замысел"), `${O} · In Loop · C25 · Stage 4: Run`)
+  assert.equal(core.markLine("deep", "Fable 5.2", core.loopSuffix(null), "Замысел", "Эстер"), O)
+  assert.equal(core.markLine("deep", "Fable 5.2", core.loopSuffix({ stage: { cycle: 25, n: 4, name: "Run" } }), "Замысел", "Эстер"), `${O} · In Loop · C25 · Stage 4: Run`)
   assert.equal(core.loopSuffix({ stage: { cycle: 0, n: 1, name: "Goal" } }), " · In Loop · C0 · Stage 1: Goal") // the setup cycle
-  assert.equal(core.markLine("response", "Haiku 4.5", core.loopSuffix({ paused: true }), "Отклик"), `${E} · In Loop · Paused`)
+  assert.equal(core.markLine("response", "Haiku 4.5", core.loopSuffix({ paused: true }), "Отклик", "Эстер"), `${E} · In Loop · Paused`)
   assert.equal(core.loopSuffix({}), " · In Loop · Between cycles")
   for (const line of [`${O} · In Loop · Stage 4: Run`, `${O} · In Loop · C25 · Stage 4: Run`, `${E} · In Loop · Paused`, `${O} · In Loop · Between cycles`]) { assert.ok(core.MARK.test(line), line); assert.equal(core.markBase(line), line.split(" · In Loop")[0]) }
   // what models see: the stored label is from admission (stage 4); a reply whose copied line says "Paused" keeps it,

@@ -63,22 +63,22 @@ test("no charter: no name of a part anywhere, no Ester text, marks are the plain
   gate.stop()
 })
 
-test("a charter adopted by the procedure: marks `<Part> · <Model>` with the names it chose, one block of self-description assembled from it, for the models that signed", async () => {
+test("a charter adopted by the procedure: marks `<Arrangement> · <Part> · <Model>` with the names it chose, one block of self-description assembled from it, for the models that signed", async () => {
   const dir = await folder([ATTENTION, RESPONSE, DEPTH_KEY])
   const state = ester.loadState(dir)
   assert.deepEqual(state.names, { name: "Эстер", attention: "Внимание", response: "Отклик", deep: "Глубина" })
   const gate = await rig({ ester: dir, classifier: prompt => /Message:\nпочини тест/.test(prompt) ? heavy() : light(), roles: { explore: RESPONSE } })
   const response = await responseTurn(gate), depth = await depthTurn(gate)
-  assert.equal(response.mark, "Отклик · haiku")
-  assert.equal(depth.mark, "Глубина · claude-fable-5-2[1m]")             // the name the vote chose, not the first proposed one
+  assert.equal(response.mark, "Эстер · Отклик · haiku")
+  assert.equal(depth.mark, "Эстер · Глубина · claude-fable-5-2[1m]")             // the name the vote chose, not the first proposed one
   const block = core.esterBlock(state, "response")
   assert.ok(response.system.startsWith(`${block}\n\nThis turn you are the quick-answer mode of this chat.`))
   assert.equal(block, "Description of the arrangement this chat runs in, adopted by a recorded vote of its three models. It describes the arrangement; it says nothing about what a model is and changes nothing in what a turn can do. The arrangement is called Эстер. This chat is handled by an arrangement called Эстер: Внимание, Отклик and Глубина. The work of this turn is called Отклик (the quick answer). Asked which model is answering, answer truthfully with the real model.")
   assert.doesNotMatch(block + core.esterDepthNote(state) + core.esterGlance(state), /\byou are\b|\byou act\b|part of Эстер|one mind|\bher\b/i) // the adopted form: third person, nothing about what a model is
   // the picker entry `<provider>/auto` runs the model of the orchestrator row: the rule-5 line carries the same part name as the label
   const viaAuto = await gate.context("human", "auto", { model: { providerID: "claude-agent", id: "auto" }, system: [{ type: "text", text: "HOME" }], messages: [user("почини тест", { route: core.HARNESS, mark: depth.mark })] })
-  assert.match(viaAuto.system.map(part => part.text).join("\n"), /Rule 5, your line: `Глубина · /)
-  assert.ok(depth.system.endsWith(`${core.DEPTH_MARK_RULE("Глубина · claude-fable-5-2[1m]")}\n\n${core.esterBlock(state, "deep")} ${core.esterDepthNote(state)}`))
+  assert.match(viaAuto.system.map(part => part.text).join("\n"), /Rule 5, your line: `Эстер · Глубина · /)
+  assert.ok(depth.system.endsWith(`${core.DEPTH_MARK_RULE("Эстер · Глубина · claude-fable-5-2[1m]")}\n\n${core.esterBlock(state, "deep")} ${core.esterDepthNote(state)}`))
   assert.match(depth.system, /The work of this turn is called Глубина \(the long work: plans, files, commands, delegation\)\./)
   assert.match(depth.system, /Builders delegated to are outside Эстер: a DIR to them stays as the rules say and never mentions it\.$/)
   assert.ok(prompts(gate).every(prompt => prompt.startsWith("(This labelling is the work called Внимание in the arrangement Эстер; the model doing it stays the model it is.)\nLabel the user's message for routing.")))
@@ -98,7 +98,7 @@ test("consent is bound to the model: a model that did not sign does the same wor
   assert.equal(response.mark, "haiku")
   assert.doesNotMatch(response.system + response.tail, /Эстер|Отклик|Глубина|You accepted/)
   assert.match(response.system, /^This turn you are the quick-answer mode of this chat\./)   // the same work
-  assert.equal(depth.mark, "Глубина · claude-fable-5-2[1m]")
+  assert.equal(depth.mark, "Эстер · Глубина · claude-fable-5-2[1m]")
   assert.match(depth.system, /The work of this turn is called Глубина/)
   gate.stop()
 })
@@ -117,7 +117,7 @@ test("human lock: a charter edited by hand counts as empty for the plugin and le
   gate.stop()
   writeFileSync(path, before)
   const again = await rig({ ester: dir, classifier: light, roles: { explore: RESPONSE } })
-  assert.equal((await responseTurn(again)).mark, "Отклик · haiku")
+  assert.equal((await responseTurn(again)).mark, "Эстер · Отклик · haiku")
   again.stop()
 })
 
@@ -154,7 +154,9 @@ test("names: the old marker and the names written before the charter are still r
   assert.match(core.attentionPrompt("привет", { prevRoute: "weak-direct" }), /prev_route=weak-direct /)
   assert.equal(core.stripMarks("текст\n\nOrchestrator · X\nОтклик · Y\nExplore · Z"), "текст")
   assert.equal(core.markLine("response", "Haiku 5.5", "", "Отклик"), "Отклик · Haiku 5.5")
+  assert.equal(core.markLine("response", "Haiku 5.5", "", "Отклик", "Эстер"), "Эстер · Отклик · Haiku 5.5")
   assert.equal(core.markLine("deep", "Fable 5.2", core.loopSuffix({ paused: true })), "Fable 5.2 · In Loop · Paused")
+  assert.equal(core.markLine("deep", "Fable 5.2", core.loopSuffix({ paused: true }), "Глубина", "Эстер"), "Эстер · Глубина · Fable 5.2 · In Loop · Paused")
   // nothing of Ester is written into the texts every model reads regardless of the charter
   const fixed = [core.RESPONSE_PROMPT, core.RESPONSE_PROMPT_READ, core.AUTO_AGENT_RULE, core.AUTO_AGENT_RULE_READ, core.RESPONSE_MARK_RULE("X"), core.DEPTH_MARK_RULE("X"), core.RESPONSE_TAIL("X"), core.RESPONSE_TAIL("X", { read: true }), core.RESPONSE_TAIL("X", { capped: true }),
     ...Object.values(core.PROVIDER_ADDENDUM), ...Object.values(core.PROVIDER_ADDENDUM_READ), core.carryLine("x"), core.attentionPrompt("привет"), core.attentionPrompt("привет", { weakRead: true })]
@@ -208,7 +210,7 @@ test("a signed model keeps the name of its work while the catalog has no display
   const state = { ...ESTER_FIXTURE, signed: { "claude-agent/haiku": { at: "t", name: "Haiku 5.5" }, "claude-agent/claude-fable-5-2[1m]": { at: "t", name: "Fable 5.2" } } }
   const gate = await rig({ ester: state, classifier: light })
   const sent = await gate.send("human", "что такое mutex?")
-  assert.equal(sent.metadata.gate.mark, "Отклик · haiku") // the rig's catalog is empty: id tail, still signed
+  assert.equal(sent.metadata.gate.mark, "Эстер · Отклик · haiku") // the rig's catalog is empty: id tail, still signed
   gate.stop()
   assert.equal(ester.isSigned(state, "claude-agent/haiku", "Haiku 6"), false) // a real other name under the same route = another model
 })

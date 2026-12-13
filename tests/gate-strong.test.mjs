@@ -54,7 +54,7 @@ test("route label: every enforced message carries event.metadata.gate {id, route
   const event = await gate.send("human", "объясни CAP-теорему", { metadata: { rolesHuman: "x" } })
   assert.equal(event.metadata.rolesHuman, "x")
   assert.deepEqual(Object.keys(event.metadata.gate).sort(), ["conf", "id", "mark", "mode", "route", "source"])
-  assert.deepEqual({ ...event.metadata.gate, id: "" }, { id: "", route: "deep", conf: 0.9, source: "model", mode: "enforce", mark: "Замысел · claude-fable-5-2[1m]" })
+  assert.deepEqual({ ...event.metadata.gate, id: "" }, { id: "", route: "deep", conf: 0.9, source: "model", mode: "enforce", mark: "Эстер · Замысел · claude-fable-5-2[1m]" })
   assert.equal(gate.decisions()[0].id, event.metadata.gate.id)
   gate.stop()
 })

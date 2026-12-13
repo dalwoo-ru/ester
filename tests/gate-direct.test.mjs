@@ -124,7 +124,7 @@ test("the picker decides nothing on `auto`: a model with no sign-in, the model a
   const dead = await rig({ classifier: hello, noCreds: ["openai"], sessions: { human: { agent: "auto", model: { ...luna } } } })
   const first = await dead.turn("human", "привет")
   assert.equal(first.event.metadata.gate.route, "direct")
-  assert.equal(first.event.metadata.gate.mark.split(" · ")[0], "Отклик")
+  assert.equal(first.event.metadata.gate.mark.split(" · ").at(-2), "Отклик")
   assert.deepEqual(first.during.requestModel, RESPONSE_MODEL)
   assert.deepEqual(rehomes(dead), [["openai/gpt-6-luna", HOME, "no-credentials: openai"]])
   dead.stop()
@@ -334,10 +334,10 @@ test("S5: context hook strips reasoning parts, tools and the home prompt for a w
   const response = await gate.context("human", "auto", make())
   assert.deepEqual(response.messages.map(m => Array.isArray(m.content) ? m.content.map(p => p.type) : m.content), [["text", "tool-call"], ["text", "text", "text"]]) // the message, the charter note, the weak rule
   // providers that ignore the hook's `system` (claude-agent) still get the weak rule: it ends the human message of this request
-  assert.deepEqual(response.messages.at(-1).content.map(p => p.text), ["plain", core.esterTail(ESTER_FIXTURE), core.RESPONSE_TAIL("Отклик · haiku")])
+  assert.deepEqual(response.messages.at(-1).content.map(p => p.text), ["plain", core.esterTail(ESTER_FIXTURE), core.RESPONSE_TAIL("Эстер · Отклик · haiku")])
   assert.deepEqual(response.tools, {})
   assert.equal(response.system.length, 1)
-  assert.equal(response.system[0].text, `${core.esterBlock(ESTER_FIXTURE, "response")}\n\n${core.responsePrompt("claude-agent")}\n\n${core.RESPONSE_MARK_RULE("Отклик · haiku")}\n\nToday: X`)
+  assert.equal(response.system[0].text, `${core.esterBlock(ESTER_FIXTURE, "response")}\n\n${core.responsePrompt("claude-agent")}\n\n${core.RESPONSE_MARK_RULE("Эстер · Отклик · haiku")}\n\nToday: X`)
   assert.equal(globalThis.__gateRole("human"), "weak")
   await gate.emit("session.execution.succeeded", "human", { created: Date.now() + 5 })
   assert.equal(globalThis.__gateRole("human"), undefined)
