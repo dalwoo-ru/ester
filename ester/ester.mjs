@@ -82,8 +82,10 @@ if (command === "verify") {
   const model = models().find(item => core.modelKey(item.key) === core.modelKey(args[1]))
   if (!model) throw new Error("the model is in none of the three Roles rows")
   const row = await core.invite(DIR, model, ask)
-  out({ model: row.model, outcome: row.outcome, reasons: row.reasons })
-  if (has("--commit")) out(`commit ${commit(`ester: invitation of ${row.model}: ${row.outcome}`)}`)
+  // a void round (a call did not come back) is no answer of the model: said so, exit 3, and it can be run again
+  if (row.type === "void") { out({ model: row.model, result: "void", attempt: row.attempt, why: row.why, errors: row.errors }); process.exitCode = 3 }
+  else out({ model: row.model, outcome: row.outcome, attempt: row.attempt, reasons: row.reasons })
+  if (has("--commit")) out(`commit ${commit(`ester: invitation of ${row.model}: ${row.type === "void" ? "void" : row.outcome}`)}`)
 } else if (command === "reflect") {
   guard()
   const state = core.loadState(DIR)

@@ -526,20 +526,27 @@ export const invite = async (dir, model, ask, { now } = {}) => {
   const proposal = INVITATION(adopted(rows).names)
   const blank = blankText(dir, rows)
   const samples = []
+  // every run of an invitation on this exact charter and form is counted, the ones that failed included
+  const attempt = rows.filter(row => row.type === "void" && row.proposal === "invitation" && row.model === modelKey(model.key) && row.charter === can.charter && row.blank === can.blank).length + 1
   const replies = await Promise.all(Array.from({ length: SAMPLES }, async (_, index) => {
     const prompt = fillBlank(blank, { proposal, charter: renderCharter(rows), model: modelKey(model.key), role: model.work })
     try { return { ...(await ask(model.key, prompt)), sample: index + 1, prompt } } catch (error) { return { sample: index + 1, prompt, text: "", error: String(error?.message ?? error) } }
   }))
+  // a call that did not come back (transport error, time-out) is not a reply of the model: the round is void, nothing
+  // is recorded as the model's answer, every reply that did come back is kept word for word as a `ballot-void` row,
+  // and the same invitation can be run again (a round that came back whole stays final, whatever the answer)
+  const failed = replies.filter(reply => reply.error)
   for (const reply of replies) {
     const parsed = parseBallot(reply.text)
     samples.push(parsed)
-    append(dir, { type: "ballot", proposal: "invitation", charter: can.charter, sample: reply.sample, blank_sha256: sha256(blank), provider: modelKey(model.key).split("/")[0], model: modelKey(model.key), model_name: model.name ?? null, part: model.part,
+    append(dir, { type: failed.length ? "ballot-void" : "ballot", proposal: "invitation", attempt, charter: can.charter, sample: reply.sample, blank_sha256: sha256(blank), provider: modelKey(model.key).split("/")[0], model: modelKey(model.key), model_name: model.name ?? null, part: model.part,
       request_sha256: sha256(reply.prompt), asked_at: reply.at ?? null, ms: reply.ms ?? null, ...(reply.error ? { error: reply.error } : {}),
       reply_sha256: sha256(reply.text ?? ""), raw: reply.text ?? "", vote: parsed.vote, reason: parsed.reason, text: parsed.text, valid: parsed.valid, ...(parsed.valid ? {} : { why: parsed.why }) }, now)
   }
+  if (failed.length) return append(dir, { type: "void", proposal: "invitation", attempt, model: modelKey(model.key), name: model.name ?? null, part: model.part, charter: can.charter, blank: can.blank, why: `${failed.length} of ${replies.length} calls did not come back`, errors: [...new Set(failed.map(reply => reply.error))].slice(0, 5) }, now)
   const outcome = modelOutcome(samples, proposal)
   const result = outcome.outcome === "yes" ? "signed" : outcome.outcome === "not-signed" ? "not-signed" : "declined"
-  return append(dir, { type: "consent", model: modelKey(model.key), name: model.name ?? null, part: model.part, charter: can.charter, blank: can.blank, outcome: result, via: "invitation", vote: outcome.outcome, ...(outcome.why ? { why: outcome.why } : {}), reasons: samples.map(s => s.reason) }, now)
+  return append(dir, { type: "consent", model: modelKey(model.key), name: model.name ?? null, part: model.part, charter: can.charter, blank: can.blank, outcome: result, via: "invitation", attempt, vote: outcome.outcome, ...(outcome.why ? { why: outcome.why } : {}), reasons: samples.map(s => s.reason) }, now)
 }
 // After a decline: each part that signed is asked once why, and whether the charter or the invitation could be amended.
 // A reply may carry a proposal text; it goes to the queue as a file and is voted like any other.

@@ -487,3 +487,34 @@ test("two geneses: the record of the first one is kept whole and verifies; the s
   assert.equal(rows[1].type, "models")
   assert.deepEqual(ester.verify(SRC).errors, [])
 })
+
+test("invitation, a call that did not come back is not a reply: the round is void and can be run again, the replies that did come are kept word for word, the error is in the ledger without paths, attempts are counted", async () => {
+  const dir = fresh(FULL)
+  await adoptAll(dir)
+  const other = { key: "q/guest", name: "Guest 5", part: "response", work: "gives quick answers" }
+  let calls = 0
+  const broken = async (model, prompt) => { calls++; if (calls === 2) throw new Error("connect ECONNREFUSED at /Users/someone/secret/place.sock"); return { text: reply("no"), at: "t", ms: 1 } }
+  const before = ester.readLedger(dir).length
+  const first = await ester.invite(dir, other, broken)
+  assert.equal(first.type, "void")
+  assert.equal(first.attempt, 1)
+  assert.match(first.why, /1 of 3 calls did not come back/)
+  assert.equal(JSON.stringify(first).includes("/Users/"), false)
+  let rows = ester.readLedger(dir).slice(before)
+  assert.equal(rows.some(row => row.type === "consent"), false) // a transport error is never recorded as an answer of the model
+  assert.equal(rows.some(row => row.type === "ballot"), false)
+  const kept = rows.filter(row => row.type === "ballot-void")
+  assert.equal(kept.length, 3)
+  assert.deepEqual(kept.filter(row => !row.error).map(row => row.raw), [reply("no"), reply("no")]) // received replies stay, verbatim
+  assert.equal(kept.filter(row => row.error).length, 1)
+  assert.equal(kept.every(row => row.attempt === 1 && !JSON.stringify(row).includes("/Users/")), true)
+  assert.equal("q/guest" in ester.loadState(dir).signed, false)
+  // the same invitation can be run again; the attempt is counted, and a completed round is final as before
+  const second = await ester.invite(dir, other, asker(() => reply("no")))
+  assert.equal(second.type, "consent")
+  assert.equal(second.outcome, "declined")
+  assert.equal(second.attempt, 2)
+  assert.equal(ester.readLedger(dir).filter(row => row.type === "ballot" && row.proposal === "invitation" && row.model === "q/guest").every(row => row.attempt === 2), true)
+  await assert.rejects(ester.invite(dir, other, yes), /already invited on this exact charter and blank/)
+  assert.deepEqual(ester.verify(dir).errors, [])
+})
