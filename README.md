@@ -65,3 +65,13 @@ results and working notes are not included.
   one more asking of a model whose three replies differ.
 - A limit: the code follows the mechanics it was written for. After a confirmed change of a mechanics line the code
   has to be brought in line with the new wording before the next vote.
+
+## Known limits (2026-12-15)
+
+- `scopeCheck` is a heuristic over English and Russian wording. A proposal in a third language or a clever paraphrase may pass it, and a legitimate sentence may be refused. The rights and the switch stay with the person; the check is a first filter, not a proof.
+- The public ledger stores model replies word for word (`raw`, `reason`, `text`). Only local paths in error fields are replaced. Anything a model writes into a reply is published as written.
+- `verify` checks `reply_sha256` against `raw` for ballot rows only. Other stored replies (inquiry, consent, reflection, first question) are covered by the row hash and the chain, not by a separate reply check.
+- Timestamps: rows 338 and 374 keep a digest for later stamping (no OpenTimestamps client at the time). Until a `.ots` proof exists, those heads are protected by the hash chain and git history only; `tools/check-invitation.mjs` lists them as pending.
+- One writer at a time: every ledger write takes `ester/ledger.lock` (it holds the pid; a lock of a dead process is taken over). `round`, `vote` and `confirm` write their rows in one batch, so a killed process leaves no partial round.
+- The voting code mirrors the adopted mechanics (three samples, five answers, three rounds, two yes). `tests/ester-ledger.test.mjs` compares `blank.md` with the code constants; after an adopted mechanics change the code is brought in line before the next vote.
+- This snapshot can differ from the author's live setup; `tests/check.sh` lists the known differences.
