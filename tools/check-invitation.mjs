@@ -22,19 +22,25 @@ assert.equal(sha256(read("blank.md").toString()), adopted(rows).blank, "Ballot b
 const header = Buffer.from("004f70656e54696d657374616d7073000050726f6f6600bf89e2e884e892940108", "hex")
 const stamps = rows.filter(r => r.type === "timestamp")
 assert.ok(stamps.length, "No timestamp references")
+const pendingStamps = []
 for (const { n, row, head, file } of stamps) {
   assert.ok(Number.isSafeInteger(row) && row > 0 && row < n)
   assert.equal(rows[row - 1].hash, head)
   const name = "stamps/head-" + row + ".txt"
-  assert.equal(file, name + ".ots")
   const line = head + "\n"
   assert.equal(read(name).toString(), line)
+  // A digest kept for later stamping (no ots client at the time, as the ledger row says): the row names the .txt
+  // itself. That is pending, not an error; the head is then protected by the hash chain and git history only.
+  if (file === name) { pendingStamps.push(row); continue }
+  assert.equal(file, name + ".ots")
   const proof = read(file)
   const prefix = Buffer.concat([header, Buffer.from(sha256(line), "hex")])
   assert.ok(proof.length > prefix.length && proof.subarray(0, prefix.length).equals(prefix),
     file + " has an unsupported header or mismatched digest")
 }
-const latest = Math.max(...stamps.map(s => s.row))
+const stamped = stamps.filter(s => !pendingStamps.includes(s.row))
+const latest = stamped.length ? Math.max(...stamped.map(s => s.row)) : 0
+if (pendingStamps.length) console.log("Digests kept for later OTS stamping (no proof yet), rows:", pendingStamps.join(", "))
 console.log("Ledger rows:", rows.length, "head:", rows.at(-1).hash)
 console.log("Charter SHA-256:", sha256(charter))
 console.log("Latest matching OTS digest at row", latest, "later rows:", rows.length - latest)

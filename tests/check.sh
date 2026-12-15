@@ -13,7 +13,8 @@ new (require("node:vm").SourceTextModule)(require("node:module").stripTypeScript
 done
 node --check plugins/gate-core.mjs
 node --check tools/gate-replay.mjs
-node --test tests/roles.test.mjs tests/model-probe.test.mjs tests/ctx-gate.test.mjs tests/qmark.test.mjs tests/slim.test.mjs tests/brief.test.mjs \
+node tools/check-invitation.mjs >/dev/null
+node --test tests/ester-ledger.test.mjs tests/roles.test.mjs tests/model-probe.test.mjs tests/ctx-gate.test.mjs tests/qmark.test.mjs tests/slim.test.mjs tests/brief.test.mjs \
   tests/contradiction.test.mjs tests/gate-core.test.mjs tests/gate-shadow.test.mjs tests/gate-direct.test.mjs tests/gate-self.test.mjs \
   tests/gate-strong.test.mjs tests/gate-replay.test.mjs tests/gate-default-agent.test.mjs tests/gate-mark.test.mjs tests/gate-stability.test.mjs tests/gate-decisions.test.mjs tests/gate-loop.test.mjs tests/gate-ester.test.mjs tests/ester.test.mjs
 python3 -m unittest discover -s skills/loop/tests -q

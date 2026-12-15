@@ -15,7 +15,7 @@
 //   B. a ballot reply that is unstable (not 3 of 3 the same), unreadable or without a reason of its own is `not-signed`
 //      and never counted as yes.
 import { createHash } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, writeSync } from "node:fs"
 import { join } from "node:path"
 
 export const SAMPLES = 3
@@ -63,26 +63,66 @@ export const rowHash = (row) => { const { hash, ...rest } = row; return sha256(c
 
 // ---------- ledger ----------
 export const ledgerPath = (dir) => join(dir, "ledger.jsonl")
-// Batched writes: between beginBatch(dir) and endBatch(dir) rows are chained in memory and flushed with one
-// file write. Hashes, numbers and prev links are computed exactly as for immediate writes, so `verify` cannot
-// tell the difference. Nothing else changes: with no open batch every append writes through at once.
+// Single writer (2026-12-15): `ledger.lock` (O_EXCL, holds the pid) guards every write. A batch holds it from
+// beginBatch to endBatch, a plain append for its own read-modify-write; the same process re-enters. A lock whose pid
+// is gone is stale and taken over; a live foreign holder is waited for up to 30 s, then the write fails loudly.
+const lockPath = (dir) => join(dir, "ledger.lock")
+const held = new Map() // dir -> depth of this process's hold
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true } catch (error) { return error?.code === "EPERM" } }
+const lock = (dir) => {
+  if (held.has(dir)) { held.set(dir, held.get(dir) + 1); return }
+  mkdirSync(dir, { recursive: true })
+  const until = Date.now() + (Number(process.env.ESTER_LOCK_WAIT_MS) || 30_000)
+  for (;;) {
+    try {
+      const fd = openSync(lockPath(dir), "wx")
+      writeSync(fd, String(process.pid))
+      closeSync(fd)
+      held.set(dir, 1)
+      return
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error
+      const pid = Number(readFileSync(lockPath(dir), "utf8").trim())
+      if (!Number.isInteger(pid) || pid <= 0 || !pidAlive(pid)) { try { unlinkSync(lockPath(dir)) } catch {} continue }
+      if (Date.now() > until) throw new Error(`ledger is being written by process ${pid} (ledger.lock); try again when it ends`)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+    }
+  }
+}
+const unlock = (dir) => {
+  const depth = held.get(dir) ?? 0
+  if (depth > 1) return void held.set(dir, depth - 1)
+  held.delete(dir)
+  try { unlinkSync(lockPath(dir)) } catch {}
+}
+// Batched writes (ported from the public repo, which `ester.mjs round` already relies on): between beginBatch(dir)
+// and endBatch(dir) rows are chained in memory and flushed with one file write. Hashes, numbers and prev links are
+// computed exactly as for immediate writes, so `verify` cannot tell the difference. A killed process loses the whole
+// batch and leaves the chain intact. With no open batch every append writes through at once.
 const pending = new Map() // dir -> full rows not yet flushed
-export const beginBatch = (dir) => { if (!pending.has(dir)) pending.set(dir, []) }
+export const beginBatch = (dir) => { if (!pending.has(dir)) { lock(dir); pending.set(dir, []) } }
 export const endBatch = (dir) => {
-  const arr = pending.get(dir) ?? []
+  if (!pending.has(dir)) return 0
+  const rows = pending.get(dir)
   pending.delete(dir)
-  if (arr.length) { mkdirSync(dir, { recursive: true }); appendFileSync(ledgerPath(dir), arr.map(row => JSON.stringify(row)).join("\n") + "\n") }
-  return arr.length
+  try {
+    if (rows.length) { mkdirSync(dir, { recursive: true }); appendFileSync(ledgerPath(dir), rows.map(row => JSON.stringify(row)).join("\n") + "\n") }
+  } finally { unlock(dir) }
+  return rows.length
 }
 export const readLedger = (dir) => {
   let rows = []
   if (existsSync(ledgerPath(dir))) rows = readFileSync(ledgerPath(dir), "utf8").split("\n").filter(line => line.trim()).map((line, index) => { try { return JSON.parse(line) } catch { return { n: index + 1, type: "unreadable", raw: line } } })
   const extra = pending.get(dir)
-  if (extra?.length) rows = rows.concat(extra)
-  return rows
+  return extra?.length ? rows.concat(extra) : rows
 }
 const noPaths = (text) => String(text).replace(/(?:[A-Za-z]:)?[\\/](?:Users|home|private|var|tmp|root|opt|mnt|Volumes)[\\/][^\s'"`,;)]*/g, "<local path>")
 export const append = (dir, row, now = () => new Date().toISOString()) => {
+  if (pending.has(dir)) return appendRow(dir, row, now) // the batch already holds the lock
+  lock(dir)
+  try { return appendRow(dir, row, now) } finally { unlock(dir) }
+}
+const appendRow = (dir, row, now) => {
   const rows = readLedger(dir)
   // an error text of this machine may name a local folder: the ledger is public, a path says nothing about a vote
   if (typeof row.error === "string") row = { ...row, error: noPaths(row.error) }
@@ -528,9 +568,17 @@ export const confirm = (dir, id, { by, text, withhold = false } = {}, { now } = 
   if (withhold) return append(dir, { type: "confirmation", proposal: id, outcome: "withheld", by, text: String(text) }, now)
   const proposal = parseProposal(readFileSync(join(dir, "proposals", currentFile(rows, id)), "utf8"))
   const form = applyMechanics(blankText(dir, rows), proposal)
-  append(dir, { type: "confirmation", proposal: id, outcome: "confirmed", by, text: String(text) }, now)
+  // both rows in one write, blank.md after them (2026-12-15): a crash can no longer leave `confirmed` without `adopt`;
+  // a crash after the flush leaves blank.md one step behind the ledger: `verify` reports the mismatch and the form is
+  // rebuilt by applying the confirmed proposal to the previous blank (applyMechanics), nothing in the ledger changes
+  beginBatch(dir)
+  let adoptRow
+  try {
+    append(dir, { type: "confirmation", proposal: id, outcome: "confirmed", by, text: String(text) }, now)
+    adoptRow = append(dir, { type: "adopt", proposal: id, round: status(rows, id).round, kind: "blank", via: "mechanics", title: proposal.title ?? null, set: {}, sha256: sha256(form) }, now)
+  } finally { endBatch(dir) }
   writeFileSync(join(dir, "blank.md"), form)
-  return append(dir, { type: "adopt", proposal: id, round: status(rows, id).round, kind: "blank", via: "mechanics", title: proposal.title ?? null, set: {}, sha256: sha256(form) }, now)
+  return adoptRow
 }
 
 // Invitation: a model that is in a Roles row and has not signed the charter as it is now gets the same ballot on the

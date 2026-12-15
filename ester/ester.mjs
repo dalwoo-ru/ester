@@ -80,7 +80,11 @@ if (command === "verify") {
 } else if (command === "vote") {
   guard()
   const sha = head()
-  const result = await core.runRound(DIR, args[1], models(), ask, { anchor: sha ? { git: sha, note: "commit of the repository that holds this ledger, before the round" } : undefined })
+  // batched like `round` (2026-12-15): a killed vote leaves no partial ballot rows behind
+  core.beginBatch(DIR)
+  let result
+  try { result = await core.runRound(DIR, args[1], models(), ask, { anchor: sha ? { git: sha, note: "commit of the repository that holds this ledger, before the round" } : undefined })
+  } finally { console.error(`flushed ${core.endBatch(DIR)} ledger rows`) }
   out({ proposal: args[1], round: result.round, result: result.result, choice: result.choice, why: result.why, outcomes: result.outcomes })
   if (has("--commit")) out(`commit ${commit(`ester: proposal ${args[1]}, round ${result.round}: ${result.result}`)}`)
 } else if (command === "invite") {
@@ -189,8 +193,10 @@ if (command === "verify") {
   if (adopted && has("--deploy-live")) {
     const live = join(homedir(), ".config", "opencode", "ester")
     if (!existsSync(live)) throw new Error(`--deploy-live: no live dir ${live}`)
-    const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "")
-    const backup = join(DIR, "..", "backups", `pre-ontology-${stamp}`)
+    // date + time and never an existing folder (2026-12-15): a second deploy the same day used to overwrite the first backup
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)
+    let backup = join(DIR, "..", "backups", `pre-ontology-${stamp}`)
+    for (let k = 2; existsSync(backup); k++) backup = join(DIR, "..", "backups", `pre-ontology-${stamp}-${k}`)
     mkdirSync(backup, { recursive: true })
     for (const name of ["ledger.jsonl", "charter.md", "blank.md", "biography.md"]) if (existsSync(join(live, name))) cpSync(join(live, name), join(backup, name))
     writeFileSync(join(backup, "rollback.sh"), `#!/bin/sh\n# rollback this deploy: restore the live ester dir\nset -eu\nfor f in ledger.jsonl charter.md blank.md biography.md; do [ -f "$PWD/$f" ] && cp "$PWD/$f" ${JSON.stringify(live)}/$f; done\necho restored\n`)
