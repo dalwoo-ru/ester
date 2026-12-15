@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-const prompt = readFileSync(new URL("../agents/orchestrate.md", import.meta.url), "utf8")
+const prompt = readFileSync(new URL("../agents/orchestrator.md", import.meta.url), "utf8")
 const contradiction = prompt.split("\n").find(line => line.includes("builder returned contradiction instead of result"))
 const analysis = prompt.split("\n").find(line => line.includes("check = format-only or none"))
 

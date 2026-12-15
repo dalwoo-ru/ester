@@ -38,6 +38,22 @@ export const requirePool = (routes: readonly Route[]) => {
 }
 
 export type Verdict = "ok" | "fail" | "unknown"
+// A transport failure says nothing about the model's quota: dead DNS, refused/reset
+// connections, socket hangups, TLS/timeout, a proxy 5xx. Seen live (2026-12-13 16:00
+// slot): `getaddrinfo ENOTFOUND` paused 3 healthy models till 20:00 as if limited.
+// Such output is `unknown` (left as is, no long pause) and re-asked below, not `fail`.
+// hard-rules #18: anchored transport templates/status codes, not bare substrings —
+// the word "timeout" or "TLS" inside a model's own prose is not a network failure,
+// while request/error-anchored timeouts and 5xx statuses are.
+export const NET_ERROR = /getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|socket hang up|network connection|Can't reach|fetch failed|connection reset|Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error[^\n]{0,40}\b(?:request|response|status|HTTP|5\d\d)|\b(?:error|request|connection|fetch|gateway|HTTP)[^\n]{0,60}\b(?:timed?\s?out|TLS handshake|certificate (?:error|expired|verify))|\b5(?:00|02|03|04)\b[^\n]{0,30}\b(?:error|unavailable|gateway|timeout|bad gateway|service)/i
+export const netError = (text: string) => NET_ERROR.test(String(text ?? ""))
+// Pure verdict of one finished probe call (the `close` handler uses it; tests too).
+export const classify = (code: number | null, text: string): Verdict => {
+  if (code === 0 && !/\bError:/.test(text)) return "ok"
+  if (/sign-in has expired|was revoked|connect again/i.test(text)) return "unknown"
+  if (netError(text)) return "unknown"
+  return "fail"
+}
 // What to write into the pause table for one finished round.
 export const decide = (routes: readonly Route[], verdicts: ReadonlyMap<string, Verdict>, now: number) => {
   const until = nextSlot(now)
@@ -64,6 +80,10 @@ export const enabled = (env: Record<string, string | undefined> = process.env) =
 const TIMEOUT = 90_000
 const STALE = 15 * 60_000
 const PARALLEL = 3
+// Transport-failure re-ask: short backoff (60 s) and at most 2 more attempts, so a
+// dead-network slot costs ≤1-2 min past the round, never a 4 h pause.
+const NET_RETRY_MS = 60_000
+const NET_RETRY_ATTEMPTS = 2
 
 const binary = () => {
   const home = homedir()
@@ -88,11 +108,7 @@ const ask = (route: string, cwd: string) => new Promise<{ verdict: Verdict; deta
   child.stderr?.on("data", chunk => { text = (text + chunk).slice(-2000) })
   // Could not even start opencode = says nothing about the model.
   child.on("error", error => finish("unknown", String(error)))
-  child.on("close", code => {
-    if (code === 0 && !/\\bError:/.test(text)) return finish("ok", text)
-    if (/sign-in has expired|was revoked|connect again/i.test(text)) return finish("unknown", text)
-    finish("fail", text)
-  })
+  child.on("close", code => finish(classify(code, text), text))
 })
 
 export default Plugin.define({
@@ -117,16 +133,41 @@ export default Plugin.define({
       const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "roles.ts"), "utf8")
       const routes = requirePool(pool(source))
       const verdicts = new Map<string, Verdict>()
+      const details = new Map<string, string>()
+      // The gate decision log shares the state dir; a transport failure leaves one
+      // `net-error` row per attempt there (never a pause). Best effort: the round
+      // must not fail on the ledger.
+      const ledgerNetError = (model: string, attempt: number, detail: string) => {
+        try {
+          appendFileSync(join(directory, "..", "gate", "decisions.jsonl"),
+            JSON.stringify({ ts: Date.now(), at: "net-error", model, attempt, detail: detail.slice(-300) }) + "\n")
+        } catch {}
+      }
+      const probeOne = async (route: Route) => {
+        const { verdict, detail } = await ask(route.id, join(directory, "probe"))
+        verdicts.set(route.id, verdict)
+        details.set(route.id, detail)
+        db.query(`INSERT INTO probe_result VALUES (?, ?, ?, ?) ON CONFLICT(model) DO UPDATE SET
+          ok = excluded.ok, checked = excluded.checked, detail = excluded.detail`)
+          .run(route.id, verdict === "unknown" ? null : Number(verdict === "ok"), Date.now(), detail)
+      }
       const queue = [...routes]
       await Promise.all(Array.from({ length: PARALLEL }, async () => {
-        for (let route = queue.shift(); route; route = queue.shift()) {
-          const { verdict, detail } = await ask(route.id, join(directory, "probe"))
-          verdicts.set(route.id, verdict)
-          db.query(`INSERT INTO probe_result VALUES (?, ?, ?, ?) ON CONFLICT(model) DO UPDATE SET
-            ok = excluded.ok, checked = excluded.checked, detail = excluded.detail`)
-            .run(route.id, verdict === "unknown" ? null : Number(verdict === "ok"), Date.now(), detail)
-        }
+        for (let route = queue.shift(); route; route = queue.shift()) await probeOne(route)
       }))
+      // Transport failure is not a verdict on the model: no long pause. Re-ask those
+      // models soon (60 s backoff, at most 2 more attempts ≈ ≤1-2 min past the round),
+      // then leave them as they were until the next slot.
+      for (let attempt = 1; attempt <= NET_RETRY_ATTEMPTS; attempt++) {
+        const pending = routes.filter(route => verdicts.get(route.id) === "unknown" && netError(details.get(route.id) ?? ""))
+        if (!pending.length) break
+        for (const route of pending) ledgerNetError(route.id, attempt, details.get(route.id) ?? "")
+        await new Promise(done => setTimeout(done, NET_RETRY_MS))
+        const retryQueue = [...pending]
+        await Promise.all(Array.from({ length: PARALLEL }, async () => {
+          for (let route = retryQueue.shift(); route; route = retryQueue.shift()) await probeOne(route)
+        }))
+      }
       const { pause, clear } = decide(routes, verdicts, Date.now())
       for (const key of clear) db.query("DELETE FROM cooldown WHERE model = ?").run(key)
       for (const [model, until] of pause)

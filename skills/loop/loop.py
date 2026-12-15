@@ -6,7 +6,7 @@ tick prints one line for a scheduler:
   WAKE ...   send the text to the agent
   ASK ...    send the text to the human (a `[?]` line blocks the current stage)
 """
-import json, re, shutil, subprocess, sys, csv, difflib, os, shlex, time, tempfile, fnmatch
+import json, re, shutil, subprocess, sys, csv, difflib, os, shlex, time, tempfile, fnmatch, hashlib
 from datetime import date
 from pathlib import Path
 
@@ -411,7 +411,10 @@ def health_delta():
     delta = health_delta_values(rows)
     if not delta:
         return f"health: cycle {rows[-1]['cycle']}; no prior cycle"
-    return "health Δ " + " ".join(f"{k}={v:+d}" for k, v in delta.items())
+    # brief is read by the strong model every time: only moved counters (guards_changed always — it is a guard)
+    shown = {k: v for k, v in delta.items() if v or k == "guards_changed"}
+    hidden = len(delta) - len(shown)
+    return "health Δ " + " ".join(f"{k}={v:+d}" for k, v in shown.items()) + (f" (+{hidden} unchanged)" if hidden else "")
 
 
 def rel(path):
@@ -444,31 +447,41 @@ def cycles():
     return sorted(files, key=lambda p: int(p.stem))
 
 
-def cycle_result(path):
-    """Return a completed retro's result kind. A kind that shipped something needs its artifact to exist;
-    `stopped early` and `rejected` shipped nothing and need none (text after the kind is free)."""
+def retro_result(path):
+    """(result kind, artifact_ok) from a retro RESULT line; (None, False) when absent.
+
+    Hard-rules #5: the RESULT line's kind is the gate for `new`; a shipped kind
+    with a missing/malformed artifact is a `brief` warning, not a block —
+    a typo in retro prose must not close the next cycle forever.
+    `stopped early` and `rejected` shipped nothing and need no artifact.
+    """
     text = path.read_text(encoding="utf-8")
     retro = re.search(r"(?ims)^##\s*7\s+RETRO\b[^\n]*\n(.*?)(?=^##\s|\Z)", text)
     if not retro:
-        return None
+        return None, False
     match = re.search(r"(?im)^\s*RESULT:\s*(accepted change|minimum result|removed blocker|stopped early|rejected)\b([^\n]*)$", retro.group(1))
     if not match:
-        return None
+        return None, False
     kind = match.group(1).lower()
     if kind in ("stopped early", "rejected"):
-        return kind
+        return kind, True
     tail = re.fullmatch(r"(?:\s+[^\n—]*?)?\s+—\s+([^\s]+)\s*", match.group(2))
     if not tail:
-        return None
+        return kind, False
     artifact = tail.group(1).strip("`")
     if (ROOT / artifact).exists():
-        return kind
+        return kind, True
     if re.fullmatch(r"[0-9a-fA-F]{7,40}", artifact):
         check = subprocess.run(["git", "cat-file", "-e", artifact + "^{commit}"],
                                cwd=ROOT, capture_output=True)
         if check.returncode == 0:
-            return kind
-    return None
+            return kind, True
+    return kind, False
+
+
+def cycle_result(path):
+    """Return a completed retro's result kind (artifact shape is retro_result's second value)."""
+    return retro_result(path)[0]
 
 
 def new_cycle():
@@ -803,6 +816,31 @@ def tick():
     return text
 
 
+RULES_SEEN_TTL = 3600  # seconds: director rules are reprinted at most hourly unless director.md changes
+
+
+def director_rules(force=False):
+    """Full director rules on the first `brief` of the hour or after director.md changes; otherwise
+    one line. Every brief used to reprint ~2.5 KB into the strong model's context (c35 review)."""
+    text = (KIT / "director.md").read_text(encoding="utf-8")
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    seen = LOOP / ".brief-rules"
+    now = int(time.time())
+    try:
+        old_sha, old_at = seen.read_text(encoding="utf-8").split()
+        if not force and old_sha == sha and now - int(old_at) < RULES_SEEN_TTL:
+            return (f"director rules unchanged (sha {sha}), shown <{RULES_SEEN_TTL // 60} min ago; "
+                    "reprinted on change or hourly; `brief` with text `full` reprints now")
+    except (OSError, ValueError):
+        pass
+    try:
+        LOOP.mkdir(parents=True, exist_ok=True)
+        seen.write_text(f"{sha} {now}\n", encoding="utf-8")
+    except OSError:
+        pass
+    return text
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if cmd == "init":
@@ -861,11 +899,18 @@ def main():
         print(f"noted in {rel(INBOX)}")
     elif cmd in ("status", "brief"):
         if cmd == "brief":
-            print((KIT / "director.md").read_text(encoding="utf-8"))
+            print(director_rules(force="full" in sys.argv[2:]))
             print(health_delta())
             recent = [p for p in cycles() if int(p.stem) != 0][-2:]
             if len(recent) == 2 and all(cycle_result(p) in ("removed blocker", "rejected") for p in recent):
                 print("ESCALATE to human: two consecutive cycles without an accepted change; explain the cause.")
+            all_cycles = cycles()
+            if all_cycles and int(all_cycles[-1].stem) != 0:
+                kind, artifact_ok = retro_result(all_cycles[-1])
+                if kind and not artifact_ok:
+                    print(f"retro artifact warning: cycle {all_cycles[-1].stem} RESULT ({kind}) shipped but its "
+                          "artifact is missing/malformed (one — + existing path/commit as last token); "
+                          "fix the retro line — `new` is not blocked by this.")
         if (LOOP / "STOP").exists():
             print("PAUSED by loop/STOP (`go` removes it)")
         path, stage, todo, ask = current()
@@ -887,7 +932,8 @@ def main():
         violations = live_scope_violations()
         if violations is not None:
             if violations:
-                print(f"  scope: {len(violations)} file(s) outside stage-2 scope: {', '.join(violations[:3])}")
+                names = f": {', '.join(violations[:3])}" if len(violations) <= 10 else " (list: git status)"
+                print(f"  scope: {len(violations)} file(s) outside stage-2 scope{names}")
             else:
                 print("  scope: clean (no dirty file outside stage-2 scope)")
         for t in inbox():

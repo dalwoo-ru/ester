@@ -71,3 +71,37 @@ test("enabled: off under a measurement pin, isolated state or an explicit 0", ()
   assert.equal(probe.enabled({ XDG_STATE_HOME: "/tmp/x", OPENCODE_ROLES_PROBE: "1" }), true)
   assert.equal(probe.enabled({ XDG_STATE_HOME: "/tmp/x", OPENCODE_ROLES_PROBE: "1", OPENCODE_ROLES_TIER_PIN: "beta" }), false)
 })
+
+test("net-error: transport failure is unknown (no long pause), quota text still fails", () => {
+  // Seen live 2026-12-13 16:00 slot: dead DNS paused 3 healthy models till 20:00.
+  for (const text of [
+    "getaddrinfo ENOTFOUND opencode.ai) ! retrying (attempt 4): Can't reach opencode.ai. Check the network connection.",
+    "Error: getaddrinfo ENOTFOUND auth.openai.com",
+    "Error: socket hang up",
+    "Error: connect ECONNREFUSED 1.2.3.4:443",
+    "Error: 503 Service Unavailable",
+  ]) {
+    assert.equal(probe.netError(text), true, text.slice(0, 40))
+    assert.equal(probe.classify(1, text), "unknown", text.slice(0, 40))
+  }
+  // hard-rules #18: bare words timeout/TLS in prose are not transport errors;
+  // anchored request/error timeouts still are.
+  assert.equal(probe.netError("the model wrote about timeouts and TLS certificates in its answer"), false)
+  assert.equal(probe.classify(1, "the model wrote about timeouts and TLS certificates in its answer"), "fail")
+  assert.equal(probe.netError("Error: request timeout after 90000 ms"), true)
+  assert.equal(probe.classify(1, "Error: request timeout after 90000 ms"), "unknown")
+  for (const [text, want] of [
+    ["OpenCode Go weekly usage limit reached. Switch to a free model", "fail"],
+    ["Error: Model unavailable: commandcode/subquadratic/subq-savant-1.4:free", "fail"],
+    ["Error: Missing auth credential: apiKey", "fail"],
+    ["> probe · muse-spark-1.3-contributor .", "ok"],
+  ]) {
+    assert.equal(probe.netError(text), false, text.slice(0, 40))
+    assert.equal(probe.classify(text.startsWith("> probe") ? 0 : 1, text), want, text.slice(0, 40))
+  }
+  // decide: unknown (incl. transport) pauses nothing; fail still pauses to the next slot.
+  const routes = [{ id: "go/ember", quota: "quota:go" }, { id: "go/spark", quota: "quota:go" }]
+  const now = Date.UTC(2026, 11, 13, 17, 30)
+  const next = Date.UTC(2026, 11, 13, 20)
+  assert.deepEqual(probe.decide(routes, new Map([["go/ember", "unknown"], ["go/spark", "fail"]]), now).pause, [["go/spark", next]])
+})

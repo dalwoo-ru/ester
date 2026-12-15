@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { Database } from "bun:sqlite"
 import { execFileSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, normalize, resolve, sep } from "node:path"
@@ -57,6 +57,13 @@ const SHELL_LITERAL = /\\[^\n]|'[^']*'|"(?:\\.|[^"\\])*"/g
 const SCRATCH = /(?:(?:^|\/)(?:\.opencode\/plan|scratchpad)\/|^\/(?:private\/)?tmp\/)/
 const INSTRUCTION_FILE = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/
 const inScratch = (directory: string, path: string) => SCRATCH.test(`${resolve(directory, path)}/`)
+const inProjectPath = (directory: string, path: string) => {
+  try {
+    const root = realpathLoose(directory)
+    const target = realpathLoose(resolve(directory, expandHome(path)))
+    return target === root || target.startsWith(`${root}${sep}`)
+  } catch { return false }
+}
 const inProjectLoop = (directory: string, path: string) => {
   try {
     const root = realpathLoose(directory)
@@ -66,12 +73,38 @@ const inProjectLoop = (directory: string, path: string) => {
   } catch { return false }
 }
 
+// Orchestrator state-read allowlist (human-approved 2026-12-14): exact canonical
+// files only — project loop status/live log, the roles log (provider/model
+// pauses + fallbacks), the pauses DB (cooldown table), the host session log.
+// Built from canonical dirs: a symlink at an allowlisted path resolves outside
+// the expected canonical file → denied. Count (1/turn) + line cap (≤50) are
+// enforced at the tool hook (setup scope), not here.
+const STATE_MAX_LINES = 50
+const STATE_READS_PER_TURN = 1
+const stateReadTarget = (directory: string, path: string): boolean => {
+  try {
+    const target = realpathLoose(resolve(directory, expandHome(path)))
+    const root = realpathLoose(directory)
+    const trace = process.env.OPENCODE_ROLES_TRACE
+    const rolesLog = trace && trace !== "1" ? resolve(expandHome(trace)) : join(homedir(), ".config", "opencode", "roles.log")
+    const files = [
+      join(root, "loop", "STATUS.md"),
+      join(root, "loop", "LIVE.log"),
+      join(realpathLoose(dirname(rolesLog)), basename(rolesLog)),
+      join(realpathLoose(join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode", "roles")), "models.sqlite"),
+      join(realpathLoose(join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "log")), "opencode.log"),
+    ]
+    return files.includes(target)
+  } catch { return false }
+}
+
 const DENY_EDIT =
   "No edits outside scratch → delegate edit to builder (`subagent`)."
 const DENY_SHELL =
   "Orchestrator runs no commands: builder verifies; accept by his report of cmd + outcome."
 const DENY_READ =
-  "No reading files except AGENTS.md, CLAUDE.md, scratch, project loop/** → delegate reading to builder (`subagent`), answer per his contract."
+  "No reading files except AGENTS.md, CLAUDE.md, scratch, project loop/**, state allowlist (loop/STATUS.md, loop/LIVE.log, roles.log, pauses DB, session log; one state read per turn, ≤50 lines) → delegate reading to builder (`subagent`), answer per his contract."
+const DENY_STATE_READ = `Orchestrator: one state read per turn, ≤${STATE_MAX_LINES} lines, state allowlist only → delegate reading to builder (\`subagent\`).`
 const DENY_WEBFETCH =
   "No webfetch → delegate URL reading to builder (`subagent`), answer per his contract."
 const DENY_CONTEXT =
@@ -85,6 +118,121 @@ const NO_RESPONSE_TOOLS: ReadonlySet<string> = new Set()
 // The improvement loop is the orchestrator's: a weak turn never looks into `loop/**` of any project. A refusal tells
 // plugins/gate.ts, which hands the turn over to the orchestrator when it ends (ledger `weak-loop`).
 const DENY_RESPONSE_LOOP = "The loop/ folder is read only by the orchestrator: reply with the hand-over line, this message goes to it."
+// Gate-response (quick-answer) file reading: project files only, in parts (offset+limit, ≤200 lines per call),
+// at most 4 read calls per turn; secrets and loop/** stay denied. The cap resets when gate.ts starts a new turn.
+const RESPONSE_MAX_LINES = 200
+const RESPONSE_MAX_READS = 4
+const DENY_RESPONSE_READ_PATH = "Quick-answer turn reads only files inside the project."
+const DENY_RESPONSE_READ_COUNT = `Quick-answer turn: at most ${RESPONSE_MAX_READS} reads per turn — answer from what you read or hand over with the line.`
+const responseTurnID = (sessionID: string) => { try { return (globalThis as { __gateResponseTurn?: (sessionID: string) => string | undefined }).__gateResponseTurn?.(sessionID) } catch { return undefined } }
+const responseReads = new Map<string, { turn: string | undefined; count: number }>()
+const responseWeb = new Map<string, { turn: string | undefined; searches: number; fetches: number }>()
+// Gate-response (quick-answer) web lookup: TinyFish search/fetch ONLY through the ctx_execute shell sandbox
+// (full material saved to scratchpad/reports/web-<slug>-<date>.md), ≤3 searches + ≤3 fetches per turn,
+// read-only, no secrets/loop/project data in queries. Caps reset when gate.ts starts a new turn.
+const RESPONSE_MAX_SEARCHES = 3
+const RESPONSE_MAX_FETCHES = 3
+const RESPONSE_WEB_REPORT_PATH = /^scratchpad\/reports\/web-[a-z0-9][a-z0-9_-]*-\d{4}-?\d{2}-?\d{2}\.md$/
+const DENY_RESPONSE_WEB = "Quick-answer turn: ctx_execute only runs TinyFish search/fetch (tinyfish search query / tinyfish fetch content get) with at most 3 searches and 3 fetches per turn, saving full material to scratchpad/reports/web-<slug>-<date>.md; no other commands, edits, secrets or project data."
+const DENY_RESPONSE_WEB_COUNT = "Quick-answer turn: at most 3 searches and 3 fetches per turn — answer from what you found or hand over with the line."
+const DENY_RESPONSE_WEB_REPORT = "Quick-answer turn: web report path is scratchpad/reports/web-<slug>-<date>.md only."
+const DENY_RESPONSE_WEB_PRIVACY = "Quick-answer turn: no project data, paths or secrets in web queries."
+const gateResponseWeb = (sessionID: string, info: { searches: number; fetches: number }) => { try { (globalThis as { __gateResponseWeb?: (sessionID: string, info: { searches: number; fetches: number }) => void }).__gateResponseWeb?.(sessionID, info) } catch {} }
+const responseWebArgs = (text: string): string[] | null => {
+  const args: string[] = []
+  let cur = "", quote: string | null = null, has = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === "$" || ch === "`" || ch === "\\" || ch === "\0") return null
+    if (quote) {
+      if (ch === quote) { quote = null; continue }
+      cur += ch; has = true; continue
+    }
+    if (ch === "'" || ch === '"') { quote = ch; has = true; continue }
+    if (ch === " " || ch === "\t") { if (has) { args.push(cur); cur = ""; has = false } continue }
+    if (";|&<>()*?[]{}".includes(ch)) return null
+    cur += ch; has = true
+  }
+  if (quote) return null
+  if (has) args.push(cur)
+  return args
+}
+const responseWebPrivate = (text: string, directory: string, url: boolean): boolean => {
+  if (text.includes(resolve(directory)) || text.includes(directory)) return false
+  try { if (text.includes(realpathLoose(directory))) return false } catch {}
+  if (/(?:^|[\s'"=])(?:opencode\.json|auth\.json|\.env(?:\b|\.)|roles\.log|decisions\.jsonl)/i.test(text)) return false
+  if (/\/Users\/|\/home\/|~\/|file:\/\/|\$HOME/i.test(text)) return false
+  if (/(?:^|[\s'"=])(?:scratchpad|loop|harness|runner|\.git)\//i.test(text)) return false
+  if (!url && /(?:^|[\s'"=])(?:\.\.?\/)/.test(text)) return false
+  if (url) {
+    if (!/^https?:\/\/[^\s]+$/i.test(text)) return false
+    if (/^https?:\/\/(?:localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|169\.254\.)/i.test(text)) return false
+  }
+  return true
+}
+const validateResponseWebCode = (code: string, directory: string): { ok: true; searches: number; fetches: number } | { ok: false; error: string } => {
+  if (typeof code !== "string" || !code.trim()) return { ok: false, error: DENY_RESPONSE_WEB }
+  const lines = code.replace(/\r/g, "").split("\n").map(line => line.trim()).filter(Boolean)
+  if (!lines.length) return { ok: false, error: DENY_RESPONSE_WEB }
+  let searches = 0, fetches = 0
+  for (const rawLine of lines) {
+    if (rawLine.includes("`") || rawLine.includes("$") || rawLine.includes("\0")) return { ok: false, error: DENY_RESPONSE_WEB }
+    const parts = rawLine.split(">")
+    if (parts.length > 2) return { ok: false, error: DENY_RESPONSE_WEB }
+    const command = parts[0].trim()
+    if (parts.length === 2) {
+      const report = parts[1].trim()
+      if (!RESPONSE_WEB_REPORT_PATH.test(report)) return { ok: false, error: DENY_RESPONSE_WEB_REPORT }
+      if (!inProjectPath(directory, report) || envTarget(directory, report) || loopTarget(directory, report)) return { ok: false, error: DENY_RESPONSE_WEB_REPORT }
+    }
+    const args = responseWebArgs(command)
+    if (!args || args.length < 3 || !/^(?:~\/\.local\/bin\/)?tinyfish$/.test(args[0])) return { ok: false, error: DENY_RESPONSE_WEB }
+    if (args[1] === "search" && args[2] === "query") {
+      if (parts.length === 2) return { ok: false, error: DENY_RESPONSE_WEB }
+      let positional = 0, i = 3
+      while (i < args.length) {
+        const a = args[i]
+        if (a === "--pretty") { i++; continue }
+        if (["--language", "--location", "--include-domains", "--exclude-domains"].includes(a)) {
+          const value = args[i + 1]
+          if (value === undefined) return { ok: false, error: DENY_RESPONSE_WEB }
+          if (!responseWebPrivate(value, directory, false)) return { ok: false, error: DENY_RESPONSE_WEB_PRIVACY }
+          i += 2; continue
+        }
+        if (a === "--page") { if (!/^\d+$/.test(args[i + 1] ?? "")) return { ok: false, error: DENY_RESPONSE_WEB }; i += 2; continue }
+        if (a.startsWith("--")) return { ok: false, error: DENY_RESPONSE_WEB }
+        if (!responseWebPrivate(a, directory, false)) return { ok: false, error: DENY_RESPONSE_WEB_PRIVACY }
+        positional++; i++
+      }
+      if (!positional) return { ok: false, error: DENY_RESPONSE_WEB }
+      searches++
+    } else if (args[1] === "fetch" && args[2] === "content" && args[3] === "get") {
+      let urls = 0, i = 4
+      while (i < args.length) {
+        const a = args[i]
+        if (["--pretty", "--links", "--image-links", "--include-full-page-text", "--include-etag-and-last-modified"].includes(a)) { i++; continue }
+        if (a === "--format") {
+          if (!["markdown", "html", "json"].includes(args[i + 1] ?? "")) return { ok: false, error: DENY_RESPONSE_WEB }
+          i += 2; continue
+        }
+        if (["--highlights", "--if-none-match", "--if-modified-since"].includes(a)) {
+          const value = args[i + 1]
+          if (value === undefined) return { ok: false, error: DENY_RESPONSE_WEB }
+          if (!responseWebPrivate(value, directory, false)) return { ok: false, error: DENY_RESPONSE_WEB_PRIVACY }
+          i += 2; continue
+        }
+        if (a === "--max-snippets") { if (!/^(?:[1-9]|1\d|20)$/.test(args[i + 1] ?? "")) return { ok: false, error: DENY_RESPONSE_WEB }; i += 2; continue }
+        if (a === "--max-characters" || a === "--per-url-timeout-ms") { if (!/^\d+$/.test(args[i + 1] ?? "")) return { ok: false, error: DENY_RESPONSE_WEB }; i += 2; continue }
+        if (a.startsWith("--")) return { ok: false, error: DENY_RESPONSE_WEB }
+        if (!responseWebPrivate(a, directory, true)) return { ok: false, error: DENY_RESPONSE_WEB_PRIVACY }
+        urls++; i++
+      }
+      if (!urls) return { ok: false, error: DENY_RESPONSE_WEB }
+      fetches += urls
+    } else return { ok: false, error: DENY_RESPONSE_WEB }
+  }
+  return { ok: true, searches, fetches }
+}
 const gateResponseLoopDenied = (sessionID: string, action: string) => { try { (globalThis as { __gateWeakLoopDenied?: (sessionID: string, action: string) => void }).__gateWeakLoopDenied?.(sessionID, action) } catch {} }
 const LOOP_PATTERN = /(?:^|[\/{,(|])loop(?:$|[\/},)|])/
 const loopTarget = (directory: string, path: string) => {
@@ -109,7 +257,10 @@ const workerLoop = (action: string, resources: readonly unknown[]) =>
   ["skill", "shell"].includes(action) && resources.some((item) => typeof item === "string" &&
     ((action === "shell" && loopDriverCommand(item)) || (action === "skill" && /(?:^|\/)loop(?:\/|$)/.test(item))))
 // The single Code Mode call a builder may make: open its report file in the desktop side tab.
-const SHOW_REPORT = /^\s*(?:return\s+)?(?:await\s+)?tools\.browser\.tabs\.open\(\{\s*path:\s*"[^"\\\n]+\.(?:md|html)"\s*\}\)\s*;?\s*$/
+// hard-rules #14: parse the call shape (tool + string path + report extension), not its byte form —
+// quote style, spacing, optional await/return and a trailing semicolon are the same one call.
+const SHOW_REPORT_CALL = /^\s*(?:return\s+)?(?:await\s+)?tools\.browser\.tabs\.open\(\s*\{\s*path\s*:\s*(["'])((?:(?!\1)[^\\\n])*)\.\s*(?:md|html|txt)\1\s*\}\s*\)\s*;?\s*$/
+const isShowReport = (code: unknown) => SHOW_REPORT_CALL.test(String(code ?? ""))
 const DENY_EXECUTE = 'execute allowed for one call only: await tools.browser.tabs.open({path:"<report>.md"}). Anything else → shell.'
 const DENY_MEMBER_TOOL = "Context-mode tools bypass role file limits. Use read with offset and limit, grep or glob tools, or shell."
 const DENY_SHELL_INPUT = "Shell requires a command string; use the appropriate read, grep or glob tool for other arguments."
@@ -422,18 +573,23 @@ const ROLE_BLOCK_ONE = new RegExp(ROLE_BLOCK.source)
 // Role text is constant: everything volatile (run dir, date, pauses,
 // model switches) goes to the last human message or the log, else
 // prefix cache breaks every run. Rules — in agents/orchestrator.md.
-const ORCHESTRATOR_NOTE = () => [
+const NOT_ESTER = "Not an Ester turn (agent ≠ auto): never end a reply with an `Ester · …` signature line, even if earlier replies in this chat have one."
+const ORCHESTRATOR_NOTE = (agent?: string) => [
   "ROLE: orchestrator. Rules = agent instructions.",
-  "Frame: one `subagent` call, prompt = «DIR:» ≤25 tok, EN + symbols only, never Russian; human answer in Russian, ≤4 lines incl STATUS.",
+  agent === LEGACY_ORCHESTRATOR_AGENT
+    ? "Frame: one `subagent` call, prompt = «DIR:» plain English ≤80 tok, topic named first, never Russian; human answer in Russian, ≤4 non-blank lines incl `STATUS:`; line 1 numbers verbatim from report, line 2 decision if any, line 3 report path in backticks; if builder report has contradictory/unclear numbers or meaning: ONE precise question to builder in same sessionID before human, never guess."
+    : "Frame: one `subagent` call, prompt = «DIR:» plain English ≤80 tok, topic named first, never Russian; human answer in Russian, ≤3 non-blank lines, no STATUS; line 1 numbers verbatim from report, line 2 decision if any, line 3 report path in backticks; if builder report has contradictory/unclear numbers or meaning: ONE precise question to builder in same sessionID before human, never guess.",
+  ...(agent === AUTO_AGENT ? [] : [NOT_ESTER]),
 ].join("\n")
 
 const BUILDER_NOTE = [
   "ROLE: executor (working model selected).",
   "Do the work within task scope: edits allowed, read/search yourself, no asking per file.",
+  NOT_ESTER,
 ].join("\n")
 
 const YIELD_RULE = "Project rules outrank the task; take a compliant path when possible, CONFLICT only for the part that can't be done; do the rest."
-const REPORT_RULE = "Never narrate progress: no text between tool calls; reason for self only. Report is read by a machine: EN/CN abbrev (hanzi wherever shorter in tokens) + symbols/formulas minimizing tokens, never Russian, readability irrelevant, no prose. Write full details first to the DOC file (human-readable report file: evidence, every kept + every dropped conclusion with anchor fact file:line or number, verbatim ERR list — denials with verbatim text, failed commands with exit, test failures/timeouts/retries/model faults, deduplicated ×N — and doubts), then show it (execute tabs.open). Inline only one compact line: `ST=<done|partial|blocked>; CHK=<cmd → outcome>; F=<files>; DOC=<path of human-readable report file>; RESULT=<numbers, decision, conclusion — values intact, ≤120 chars>`; partial/blocked with a conflict → add `CONFLICT=<short excerpt ≤80 chars: what vs what + witness>`, full text in DOC (RESULT naming the conflict also counts). No DOUBT field inline — doubts go in DOC, a result-changing doubt goes in RESULT. `ERR=` inline only if it affects the result (ST=partial/blocked), ≤160 chars, else omit it (full ERR stays in DOC). The plugin mechanically slims overlong inline reports to this form before the orchestrator sees them; anything cut inline survives in DOC — re-read the exact DOC lines here (builder side) before any dependent edit. Write nothing else."
+const REPORT_RULE = "Never narrate progress: no text between tool calls; reason for self only. Report is read by the orchestrator model: plain short English sentences, no abbreviations, codes or hanzi, never Russian. Write full details first to the DOC file (human-readable report file: evidence, every kept + every dropped conclusion with anchor fact file:line or number, verbatim ERR list — denials with verbatim text, failed commands with exit, test failures/timeouts/retries/model faults, deduplicated ×N — and doubts), then show it (execute tabs.open). Inline only one compact line: `ST=<done|partial|blocked>; TOPIC=<the task you did, ≤10 words>; CHK=<cmd → outcome>; F=<files>; DOC=<path of human-readable report file>; NUMBERS=<decisive numbers copied verbatim, each with what it measures, its scope and its max/denominator (e.g. S1 chat 13.0/15), ≤300 chars; omit if none>; RESULT=<plain conclusion and any decision needed, ≤300 chars>`; partial/blocked with a conflict → add `CONFLICT=<short excerpt ≤160 chars: what vs what + witness>`, full text in DOC (RESULT naming the conflict also counts). No DOUBT field inline — doubts go in DOC, a result-changing doubt goes in RESULT. `ERR=` inline only if it affects the result (ST=partial/blocked), ≤160 chars, else omit it (full ERR stays in DOC). The plugin mechanically slims overlong inline reports to this form before the orchestrator sees them; anything cut inline survives in DOC — re-read the exact DOC lines here (builder side) before any dependent edit. Write nothing else."
 
 // One log: roles.log (or the file named in OPENCODE_ROLES_TRACE). Detail lines only
 // under trace; `always` lines (failovers, migrations, denials) leave a trail without it.
@@ -444,6 +600,17 @@ const log = (line: string, always = false) => {
   try {
     appendFileSync(path, `${new Date().toISOString()} ${line}\n`)
   } catch {}
+}
+// Raw provider error as one log line, so a fallback/pause/refusal in roles.log says WHY
+// (provider error text, not only the derived cause). Newlines flattened, capped.
+const rawErrorText = (error: unknown) => {
+  const e = (error ?? {}) as { message?: unknown; type?: unknown; status?: unknown }
+  const parts = [
+    e.type !== undefined ? `type=${String(e.type)}` : "",
+    e.status !== undefined ? `status=${String(e.status)}` : "",
+    typeof e.message === "string" && e.message ? e.message : String(e.message ?? error ?? ""),
+  ]
+  return parts.filter(Boolean).join(" ").replace(/[\r\n]+/g, " ").slice(0, 1000)
 }
 const logMemberDenial = (tool: string, agent: string, session: string, input: unknown) => {
   const safe = (value: string) => value.replace(/[^a-zA-Z0-9_.:-]/g, "_")
@@ -467,32 +634,64 @@ const modelRef = (key: string): Model & { variant?: string } => {
   const variant = (modelByRoute.get(key) as { variant?: string } | undefined)?.variant
   return variant ? { providerID, id, variant } : { providerID, id }
 }
-// Builder priority list, top first. No tiers, no spares. Default = table order.
-const TABLE_ROUTES: string[] = MODEL_TABLE.models.flatMap(model => model.routes.map(route => route.id))
-let builderRoutes: string[] = TABLE_ROUTES
+// Builder chain = the Settings → Roles builder slots in numeric order (the rows
+// the human set), nothing added, no model moved (muse-spark sits where the human
+// placed it). The chain ends at the highest configured slot (hard-rules #17).
+// Mode decides slot 1: live runs take slot 1..last (slot 1 = the openai row,
+// used when usable/free; paused/unusable → next slot, the usual
+// pause/fallback path). Isolated runner/measure runs take slot 2..last only:
+// the runner sets
+// OPENCODE_ROLES_TIER_PIN and never copies the openai sign-in
+// (runner/run.py AUTH_NOT_COPIED), so slot 1 is unreachable there — and the
+// measure-arm holder configs carry no builder-1 row anyway. No slot in the
+// mode's range configured, or none usable → explicit refusal error, no hidden
+// fallback to the table. No tiers, no spares.
+const isolatedRun = () =>
+  "OPENCODE_ROLES_TIER_PIN" in process.env || process.env.OPENCODE_ROLES_RUNNER_SANDBOX === "1"
+let lastConfiguredSlot = 9
+const slotRange = () => `${isolatedRun() ? 2 : 1}-${lastConfiguredSlot}`
+let builderRoutes: string[] = []
 // Settings → Roles override: config agents `builder-1..N` (opencode.json `agents`,
 // mode subagent, not hidden) show up there as rows; slot N with a model = position N.
-// Any slot with a model → the list = slots in numeric order; none → table order.
 // Slots are model holders only: a call naming one runs `builder` (LEGACY_BUILDER).
 const BUILDER_SLOT = /^builder-(\d+)$/
 // Model holders of the Roles page: rows that only carry a model choice, never run as agents.
-const HOLDER_AGENTS = new Set(["gate-classifier", "orchestrator-model", "orchestrator", "gatekeeper", "attention", "response", "depth"]) // rolesnames: Ester rows + old ids (read-compat)
+const HOLDER_AGENTS = new Set(["gate-classifier", "orchestrator-model", "orchestrator", "gatekeeper", "attention", "response", "depth", "judge"]) // rolesnames: Ester rows + old ids (read-compat)
 const DENY_HOLDER = (agent: string) => `subagent: ${agent} is a settings row (model holder), not an agent; use builder`
 // The host appends "- <agent>: <description>" for every subagent to the tool description (and may list agents in
 // system text). Slots and holders are not callable roles → their entries never reach a model. No such entry =
 // text returned as is (same bytes).
-const HIDDEN_AGENT_ENTRY = /^- (?:builder-\d+|gate-classifier|orchestrator-model|orchestrator|gatekeeper|attention|response|depth):[^\n]*(?:\n(?!- |\n)[^\n]*)*(?:\n|$)/gm
+const HIDDEN_AGENT_ENTRY = /^- (?:builder-\d+|gate-classifier|orchestrator-model|orchestrator|gatekeeper|attention|response|depth|judge):[^\n]*(?:\n(?!- |\n)[^\n]*)*(?:\n|$)/gm
 const stripHiddenAgents = (text: string) => {
   const lean = text.replace(HIDDEN_AGENT_ENTRY, "")
   // A removed last entry leaves the previous line's newline behind.
   return lean !== text && !text.endsWith("\n") && lean.endsWith("\n") ? lean.slice(0, -1) : lean
 }
-const slotRoutes = (agents: readonly { id: string; model?: { providerID: string; id: string } }[]) => {
+const slotRoutes = (agents: readonly { id: string; model?: { providerID: string; id: string } | string }[]) => {
+  const firstSlot = isolatedRun() ? 2 : 1
+  // hard-rules #17: the ceiling is the highest configured slot, not a hard-coded 9;
+  // a builder-N beyond it cannot exist by construction. Slots inside the range
+  // without a model are dropped loudly (logged), never silently.
+  const configured = agents.flatMap(agent => {
+    const slot = BUILDER_SLOT.exec(agent.id)
+    return slot && agent.model ? [Number(slot[1])] : []
+  })
+  const lastSlot = configured.length ? Math.max(...configured) : 0
+  if (configured.length) lastConfiguredSlot = lastSlot
+  for (const agent of agents) {
+    const slot = BUILDER_SLOT.exec(agent.id)
+    if (slot && Number(slot[1]) >= firstSlot && Number(slot[1]) <= lastSlot && !agent.model) {
+      try { log(`slotRoutes: builder-${slot[1]} configured without a model, dropped`) } catch {}
+    }
+  }
   const slots = agents.flatMap(agent => {
     const slot = BUILDER_SLOT.exec(agent.id)
-    return slot && agent.model ? [[Number(slot[1]), `${agent.model.providerID}/${agent.model.id}`] as const] : []
+    const n = slot ? Number(slot[1]) : NaN
+    if (!slot || n < firstSlot || n > lastSlot || !agent.model) return []
+    const route = typeof agent.model === "string" ? agent.model : `${agent.model.providerID}/${agent.model.id}`
+    return route.includes("/") ? [[n, route] as const] : []
   }).sort((a, b) => a[0] - b[0]).map(([, route]) => route)
-  return slots.length ? [...new Set(slots)] : TABLE_ROUTES
+  return [...new Set(slots)]
 }
 type Model = { providerID: string; id: string }
 type SessionModel = { model: string; agent: string; quota: string; acquired: number; launch?: string }
@@ -736,11 +935,11 @@ const cooldownFor = (error: Failure) => {
 // then reads (and pays for) the report twice. Same text already present in an earlier non-user message → the notice
 // is cut to a stub. Stateless: decided from the messages alone, so every request of the session gets the same bytes.
 // n-slim: builder machine reports reach the orchestrator once, compact. Fields out:
-// ST/CHK/F/DOC/RESULT (RESULT ≤120 chars, cut at a separator), short CONFLICT excerpt
+// ST/TOPIC/CHK/F/DOC/NUMBERS/RESULT (NUMBERS, RESULT ≤300 chars, cut at a separator), short CONFLICT excerpt
 // (full text in the builder DOC file), ERR only when ST != done (it then affects the
 // result; full verbatim ERR lives in DOC), DOUBT dropped inline (DOC). Anything that
 // is not an ST= machine report (prose final of a general agent) passes through unchanged.
-const SLIM_MARKER = /(?:^|[\s;])(ST|CHK|F|DOC|RESULT|CONFLICT|DOUBT|ERR)=/g
+const SLIM_MARKER = /(?:^|[\s;])(ST|TOPIC|CHK|F|DOC|NUMBERS|RESULT|CONFLICT|DOUBT|ERR)=/g
 const capField = (value: string, max: number) => {
   if (value.length <= max) return value
   const head = value.slice(0, max)
@@ -761,10 +960,13 @@ export const slimReport = (text: string): string => {
   }
   if (!fields.has("ST")) return text
   const out: string[] = []
-  for (const name of ["ST", "CHK", "F", "DOC"] as const)
+  for (const name of ["ST", "TOPIC", "CHK", "F", "DOC"] as const)
     if (fields.has(name)) out.push(`${name}=${fields.get(name)}`)
-  if (fields.has("RESULT")) out.push(`RESULT=${capField(fields.get("RESULT")!, 120)}`)
-  if (fields.has("CONFLICT")) out.push(`CONFLICT=${capField(fields.get("CONFLICT")!, 80)}`)
+  // 2026-12-15 human decision: plain-language reports; the old 120-char RESULT cap cut numbers mid-list
+  // ("S0 5/5, S1 15/15" → "5/15"), so decisive numbers get their own verbatim field and a 300-char room
+  if (fields.has("NUMBERS")) out.push(`NUMBERS=${capField(fields.get("NUMBERS")!, 300)}`)
+  if (fields.has("RESULT")) out.push(`RESULT=${capField(fields.get("RESULT")!, 300)}`)
+  if (fields.has("CONFLICT")) out.push(`CONFLICT=${capField(fields.get("CONFLICT")!, 160)}`)
   const err = fields.get("ERR")
   if (fields.get("ST") !== "done" && err && err !== "none") out.push(`ERR=${capField(err, 160)}`)
   return out.join("; ")
@@ -858,8 +1060,14 @@ export default Plugin.define({
         pauseFor(route, pauses)?.until ?? Infinity))
       return Number.isFinite(until) ? until : undefined
     }
-    // Explicit error when nothing in the list is usable: every model with its reason.
+    // Explicit error when nothing in the chain is usable: every chain model with its reason.
+    // No chain at all (no Roles slot in the mode's range with a model) is its own clear
+    // error — no table fallback. Isolated runs exclude slot 1 (no openai sign-in copy).
     const refusal = (catalog: ReadonlySet<string>) => {
+      if (!builderRoutes.length) {
+        const range = slotRange()
+        return `No free model for builder: no Roles builder slots ${range} configured${isolatedRun() ? " (isolated run: slot 1 excluded)" : ""}. Set a model on builder-${range} in Settings → Roles.`
+      }
       const pauses = state?.pauses() ?? new Map<string, Pause>()
       const parts = builderRoutes.map(model => {
         const paused = pauseFor(model, pauses)
@@ -892,7 +1100,11 @@ export default Plugin.define({
           const current = active.get(sessionID)
           if (!current || current.acquired > event.created) continue
           const ms = error ? cooldownFor(error) : 0
-          if (error && ms) state.cool(pauseKey(error, current), ms, pauseCause(error, current.model))
+          if (error && ms) {
+            const key = pauseKey(error, current)
+            state.cool(key, ms, pauseCause(error, current.model))
+            log(`model pause session=${sessionID} agent=${current.agent} model=${current.model} key=${key} ms=${ms} error="${rawErrorText(error)}"`, true)
+          }
           active.delete(sessionID)
         }
       })().catch(() => { if (!controller.signal.aborted) log("model event monitor failed") })
@@ -911,6 +1123,7 @@ export default Plugin.define({
         // Throwing from retry surfaces the actionable error in the child's background result.
         if (!next) {
           active.delete(event.sessionID) // don't extend an accounted failure's pause on the terminal event
+          log(`model refusal session=${event.sessionID} agent=${event.agent} from=${key} error="${rawErrorText(event.error)}" reason="${reason()}"`, true)
           throw new Error(reason())
         }
         const want = modelRef(next)
@@ -919,6 +1132,7 @@ export default Plugin.define({
           await ctx.session.switchModel({ sessionID: event.sessionID, model: want })
         } catch (error) {
           if (active.get(event.sessionID) === current) active.delete(event.sessionID)
+          log(`model switch failed session=${event.sessionID} agent=${event.agent} from=${key} to=${next} error="${rawErrorText(event.error)}" switchError="${rawErrorText(error)}"`, true)
           throw new Error(`${reason()}. Failed to switch model: ${String(error)}`)
         }
         if (active.get(event.sessionID) !== current) return
@@ -927,7 +1141,7 @@ export default Plugin.define({
         state.remember(event.sessionID, next, event.agent, quota, want.variant)
         if (current.launch) state.recordSwitch(event.sessionID, current.launch, next)
         event.decision = { retry: true, delay: 0 }
-        log(`model fallback session=${event.sessionID} agent=${event.agent} from=${key} to=${next}`, true)
+        log(`model fallback session=${event.sessionID} agent=${event.agent} from=${key} to=${next} error="${rawErrorText(event.error)}"`, true)
       })
       controller.signal.addEventListener("abort", () => { void monitor.finally(() => state.close()) }, { once: true })
     }
@@ -1032,6 +1246,8 @@ export default Plugin.define({
     type HumanTask = { text: string; files: FileInput[] }
     const taskByAdmission = new Map<string, HumanTask>()
     const activeTask = new Map<string, HumanTask>()
+    // Orchestrator state reads used in the current turn (reset on each prompt).
+    const stateReadsThisTurn = new Map<string, number>()
     const isFile = (part: unknown): part is FileInput =>
       !!part && typeof (part as FileInput).uri === "string"
     const lastHumanTask = (messages: unknown) => {
@@ -1050,7 +1266,7 @@ export default Plugin.define({
       }
     }
 
-    const roleNote = (agent: string) => isOrchestratorAgent(agent) ? ORCHESTRATOR_NOTE() : BUILDER_NOTE
+    const roleNote = (agent: string) => isOrchestratorAgent(agent) ? ORCHESTRATOR_NOTE(agent) : BUILDER_NOTE
 
     // Constant orchestrator prefix: swap run dir + date for fixed
     // markers so system text doesn't change between runs.
@@ -1096,16 +1312,22 @@ export default Plugin.define({
           const usable = (model: string) => catalog.has(model) && !pauseFor(model, pauses)
           if (!builderRoutes.includes(key) || !usable(key)) {
             const target = usableRoute(catalog, pauses)
-            if (!target) throw new Error(refusal(catalog))
+            if (!target) {
+              const text = refusal(catalog)
+              log(`model refusal session=${event.sessionID} agent=${event.agent} from=${key} reason="${text}"`, true)
+              throw new Error(text)
+            }
             const migratedFrom = key
+            const reason = builderRoutes.includes(migratedFrom) ? "unusable" : "outside-chain"
             const want = modelRef(target)
             try {
               await ctx.session.switchModel({ sessionID: event.sessionID, model: want })
             } catch (error) {
+              log(`model migrate failed session=${event.sessionID} agent=${event.agent} from=${migratedFrom} to=${target} reason=${reason} error="${rawErrorText(error)}"`, true)
               throw new Error(`${refusal(catalog)}. Failed to migrate: ${String(error)}`)
             }
             key = target
-            log(`model migrate session=${event.sessionID} agent=${event.agent} from=${migratedFrom} to=${target}`, true)
+            log(`model migrate session=${event.sessionID} agent=${event.agent} from=${migratedFrom} to=${target} reason=${reason}`, true)
           }
           const quota = quotaKey(key)
           const child = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
@@ -1125,6 +1347,7 @@ export default Plugin.define({
       state?.clearLaunch(event.sessionID)
       log(`prompt session=${event.sessionID}`)
       const agent = await currentAgent(event.sessionID)
+      if (agent !== undefined && isOrchestratorAgent(agent)) stateReadsThisTurn.delete(event.sessionID)
       if (state && agent !== undefined && isBuilderAgent(agent)) {
         const catalog = await availableModels()
         const { model, parentID } = await ctx.session.get({ sessionID: event.sessionID })
@@ -1132,7 +1355,11 @@ export default Plugin.define({
         // Every prompt re-picks: first usable from the top of the list. A model back
         // from pause (timer probe) is taken again at once.
         const next = usableRoute(catalog, state.pauses())
-        if (!next) throw new Error(refusal(catalog))
+        if (!next) {
+          const text = refusal(catalog)
+          log(`model refusal session=${event.sessionID} agent=${agent} reason="${text}"`, true)
+          throw new Error(text)
+        }
         const want = modelRef(next)
         const current = model as (Model & { variant?: string }) | undefined
         if (!current || modelKey(current) !== next || current.variant !== want.variant) {
@@ -1356,6 +1583,26 @@ export default Plugin.define({
       const tail = said.at(-1)?.replace(/\s+/g, " ").slice(-240)
       return `${Math.round((Date.now() - started) / 1000)} s, ${fresh.length} msgs${tail ? `; last: ${tail}` : ""}`
     }
+    // Replay seam helpers (measurement only). Task key = hash of the human task text, so every arm of an exam window
+    // maps the same routing message to the same recorded builder reports.
+    const taskKey = (text: string) => createHash("sha256").update(String(text ?? "").trim()).digest("hex").slice(0, 16)
+    const replayStub = (): string[] | { reports?: Record<string, string[]>; fallback?: string[] } | undefined => {
+      const path = process.env.OPENCODE_ROLES_STUB_REPORT
+        || (process.env.OPENCODE_CONFIG_DIR && existsSync(join(process.env.OPENCODE_CONFIG_DIR, "replay-stub.json"))
+          ? join(process.env.OPENCODE_CONFIG_DIR, "replay-stub.json") : "")
+      if (!path) return undefined
+      try { return JSON.parse(readFileSync(path, "utf8")) } catch { return undefined }
+    }
+    // Record mode: the arm config dir holds `replay-record.on` → each builder final report is appended to the turn's
+    // gate journal (GATE_DIR/decisions.jsonl, which the exam driver already saves) as an `at: "replay-record"` row.
+    const recordReplay = (task: string, report: string) => {
+      const dir = process.env.OPENCODE_CONFIG_DIR, gate = process.env.GATE_DIR
+      if (!dir || !gate || !report || !existsSync(join(dir, "replay-record.on"))) return
+      try {
+        mkdirSync(gate, { recursive: true })
+        appendFileSync(join(gate, "decisions.jsonl"), JSON.stringify({ at: "replay-record", key: taskKey(task), report }) + "\n")
+      } catch {}
+    }
     const runSubagent = async (raw: unknown, context: {
       sessionID: string; agent?: string; signal?: AbortSignal; progress?: (update: Record<string, unknown>) => Promise<void>
     }) => {
@@ -1364,12 +1611,18 @@ export default Plugin.define({
       const parent = context.sessionID as SessionID
       const caller = await currentAgent(parent, context.agent)
       if (isBuilderAgent(caller)) throw new Error(DENY_SUBAGENT_ROLE)
-      // replay-stub:begin — measurement seam (runner/replay.py): canned worker reports, no child session. Off unless env set.
-      if (process.env.OPENCODE_ROLES_STUB_REPORT) {
-        const reports = JSON.parse(readFileSync(process.env.OPENCODE_ROLES_STUB_REPORT, "utf8")) as string[]
-        const used = ((globalThis as Record<string, unknown>).__replayStubCalls as number | undefined) ?? 0
-        ;(globalThis as Record<string, unknown>).__replayStubCalls = used + 1
-        return { content: [{ type: "text" as const, text: `sessionID: ses_replaystub${used}\n${slimReport(reports[Math.min(used, reports.length - 1)] ?? "")}` }],
+      // replay-stub:begin — measurement seam: canned worker reports, no child session. Off unless the env var is set
+      // (runner/replay.py: array of reports) or the arm config dir holds `replay-stub.json` (runner/exam_window.py:
+      // { reports: { <task key>: [report…] }, fallback: [report…] } keyed by the human task). Live ~/.config has neither.
+      const replay = replayStub()
+      if (replay) {
+        const key = taskKey(activeTask.get(parent)?.text ?? input.prompt)
+        const counters = ((globalThis as Record<string, unknown>).__replayStubByKey ??= new Map<string, number>()) as Map<string, number>
+        const used = counters.get(key) ?? 0
+        counters.set(key, used + 1)
+        const list = Array.isArray(replay) ? replay : (replay.reports?.[key] ?? replay.fallback ?? [])
+        const report = list[Math.min(used, list.length - 1)] ?? "ST=done; RESULT=done (replay: no recorded report for this task)"
+        return { content: [{ type: "text" as const, text: `sessionID: ses_replaystub${used}\n${slimReport(report)}` }],
           metadata: { status: "completed", replay: true } }
       }
       // replay-stub:end
@@ -1449,7 +1702,7 @@ export default Plugin.define({
             state!.cool(used.quota ?? quotaKey(used.model), untilNextProbe(), cause)
             active.delete(childID)
             notes.push(`${cause} → paused until next probe`)
-            log(`model auth-pause session=${childID} agent=${used.agent} from=${used.model} cause="${cause}"`, true)
+            log(`model auth-pause session=${childID} agent=${used.agent} from=${used.model} cause="${cause}" error="${rawErrorText(failure)}"`, true)
           }
         })()
         settle.catch(() => {})
@@ -1466,7 +1719,9 @@ export default Plugin.define({
           const mark = { live: true }
           detached.set(childID, mark)
           context.signal?.removeEventListener("abort", stop)
-          void settle.then(() => {
+          const recordKey = activeTask.get(parent)?.text ?? input.prompt
+          void settle.then(final => {
+            recordReplay(recordKey, (final?.content ?? []).flatMap(part => part.type === "text" && part.text ? [part.text] : []).join("\n").trim())
             if (detached.get(childID) === mark) detached.delete(childID)
             log(`subagent detached-done session=${childID} parent=${parent} live=${mark.live}`)
           }, () => { if (detached.get(childID) === mark) detached.delete(childID) })
@@ -1489,6 +1744,7 @@ export default Plugin.define({
         if (!last) throw new Error(`${head}\nsubagent: child went idle without a final message`)
         const report = (last.content ?? []).flatMap(part => part.type === "text" && part.text ? [part.text] : []).join("\n").trim()
         log(`subagent done session=${childID} finish=${last.finish ?? "error"} chars=${report.length}`)
+        recordReplay(activeTask.get(parent)?.text ?? input.prompt, report)
         if (last.error) throw new Error(`${head}\nsubagent: child failed: ${last.error.message ?? "error"}${report ? `\n${report}` : ""}`)
         return {
           content: [{ type: "text" as const, text: `${head}\n${slimReport(report) || `(empty final message, finish=${last.finish})`}` }],
@@ -1551,9 +1807,13 @@ export default Plugin.define({
         // c25 gatekeeper weak turn, ALWAYS (with file reading or without): only the actions the turn keeps, and those on
         // anything but secret files (the same test as for builders, plus search patterns that name a secret file);
         // every other action is refused. Without GATE_WEAK_READ the turn keeps nothing → every action is refused.
-        const loop = responseTools.has(action) && resources.some((r) => typeof r === "string" && (loopTarget(ctx.location.directory, r) || (action !== "read" && LOOP_PATTERN.test(r))))
+        // ctx_execute (web lookup) also asks the shell sub-action for its shell code; roles execute.before validates
+        // the code against the TinyFish allowlist before it runs.
+        const webSandbox = responseTools.has("ctx_execute") && action === "shell"
+        const allowed = responseTools.has(action) || webSandbox
+        const loop = allowed && resources.some((r) => typeof r === "string" && (loopTarget(ctx.location.directory, r) || (action !== "read" && LOOP_PATTERN.test(r))))
         if (loop) gateResponseLoopDenied(sessionID, action)
-        const message = !responseTools.has(action) ? (responseTools.size ? DENY_RESPONSE_ACTION : DENY_RESPONSE_ALL)
+        const message = !allowed ? (responseTools.size ? DENY_RESPONSE_ACTION : DENY_RESPONSE_ALL)
           : loop ? DENY_RESPONSE_LOOP
           : (action === "read" && !resources.length) || resources.some((r) => typeof r !== "string" || envTarget(ctx.location.directory, r)) ? DENY_ENV : undefined
         if (!message) return
@@ -1569,7 +1829,8 @@ export default Plugin.define({
         if (["edit", "write", "patch", "apply_patch", "multiedit"].includes(action) &&
           !resources.every((r) => SCRATCH.test(normalize(r)))) message = DENY_EDIT
         else if (action === "read" && (!resources.length ||
-          !resources.every((r) => INSTRUCTION_FILE.test(r) || inScratch(ctx.location.directory, r) || inProjectLoop(ctx.location.directory, r)))) message = DENY_READ
+          !resources.every((r) => INSTRUCTION_FILE.test(r) || inScratch(ctx.location.directory, r) || inProjectLoop(ctx.location.directory, r) ||
+            (stateReadTarget(ctx.location.directory, r) && !envTarget(ctx.location.directory, r))))) message = DENY_READ
         else if (action === "webfetch") message = DENY_WEBFETCH
         else if (action === "shell") message = DENY_SHELL
 
@@ -1601,6 +1862,57 @@ export default Plugin.define({
           throw new Error(DENY_RESPONSE_LOOP)
         }
       }
+      // Gate-response (quick-answer) turn: read only project files, bounded parts (offset+limit → limit ≤200),
+      // at most 4 reads per turn. Secrets / loop/** are refused by the permission hook above; repeated here.
+      if (event.tool === "read" && agent === AUTO_AGENT && gateResponseTurn(event.sessionID) && gateResponseTools()) {
+        const input = (event.input ?? {}) as { path?: unknown; filePath?: unknown; file_path?: unknown; offset?: unknown; limit?: unknown }
+        const rawPath = typeof input.path === "string" ? input.path
+          : typeof input.filePath === "string" ? input.filePath
+          : typeof input.file_path === "string" ? input.file_path : undefined
+        const deny = (message: string): never => {
+          log(`deny response-read session=${event.sessionID} action=read reason=${message.slice(0, 40)}`)
+          throw new Error(message)
+        }
+        if (rawPath === undefined || !inProjectPath(ctx.location.directory, rawPath)) deny(DENY_RESPONSE_READ_PATH)
+        if (envTarget(ctx.location.directory, rawPath)) deny(DENY_ENV)
+        if (loopTarget(ctx.location.directory, rawPath)) { gateResponseLoopDenied(event.sessionID, "read"); deny(DENY_RESPONSE_LOOP) }
+        const turn = responseTurnID(event.sessionID)
+        const previous = responseReads.get(event.sessionID)
+        const entry = previous && previous.turn === turn ? previous : { turn, count: 0 }
+        if (entry.count >= RESPONSE_MAX_READS) deny(DENY_RESPONSE_READ_COUNT)
+        entry.count++
+        if (responseReads.size > 256 && !responseReads.has(event.sessionID)) responseReads.delete(responseReads.keys().next().value as string)
+        responseReads.set(event.sessionID, entry)
+        if (typeof input.limit !== "number" || !Number.isFinite(input.limit) || input.limit < 1 || input.limit > RESPONSE_MAX_LINES)
+          input.limit = RESPONSE_MAX_LINES
+        log(`response-read session=${event.sessionID} turn=${turn ?? "-"} n=${entry.count} lines=${input.limit}`)
+        return
+      }
+      // Gate-response (quick-answer) web lookup: TinyFish search/fetch ONLY through ctx_execute shell sandbox,
+      // ≤3 searches + ≤3 fetches per turn, read-only, no secrets/loop/project data, report only to scratchpad/reports/web-*.md.
+      if ((event.tool === "ctx_execute" || event.tool === "context-mode_ctx_execute") && agent === AUTO_AGENT && gateResponseTurn(event.sessionID)) {
+        const deny = (message: string): never => {
+          log(`deny response-web session=${event.sessionID} tool=${event.tool} reason=${message.slice(0, 48)}`)
+          throw new Error(message)
+        }
+        if (!gateResponseTools()?.has("ctx_execute")) deny(DENY_RESPONSE_ACTION)
+        const input = event.input as { language?: unknown; code?: unknown } & Record<string, unknown> | undefined
+        if (!input || typeof input !== "object" || Object.keys(input).some((key) => key !== "language" && key !== "code")) deny(DENY_RESPONSE_WEB)
+        if (input.language !== "shell") deny(DENY_RESPONSE_WEB)
+        const check = validateResponseWebCode(String(input.code ?? ""), ctx.location.directory)
+        if (!check.ok) deny(check.error)
+        const turn = responseTurnID(event.sessionID)
+        const previous = responseWeb.get(event.sessionID)
+        const entry = previous && previous.turn === turn ? previous : { turn, searches: 0, fetches: 0 }
+        if (entry.searches + check.searches > RESPONSE_MAX_SEARCHES || entry.fetches + check.fetches > RESPONSE_MAX_FETCHES) deny(DENY_RESPONSE_WEB_COUNT)
+        entry.searches += check.searches
+        entry.fetches += check.fetches
+        if (responseWeb.size > 256 && !responseWeb.has(event.sessionID)) responseWeb.delete(responseWeb.keys().next().value as string)
+        responseWeb.set(event.sessionID, entry)
+        gateResponseWeb(event.sessionID, { searches: entry.searches, fetches: entry.fetches })
+        log(`response-web session=${event.sessionID} turn=${turn ?? "-"} searches=${entry.searches} fetches=${entry.fetches}`)
+        return
+      }
       if (event.tool === "subagent") {
         // Deny rules only (pure, repeated by the executor): they hold even if the host skips hooks for
         // plugin tools or the override is inactive. Injection / redirect / attachments = executor, once.
@@ -1622,7 +1934,7 @@ export default Plugin.define({
           logMemberDenial(event.tool, agent, event.sessionID, event.input)
           throw new Error(message)
         }
-        if (outer && SHOW_REPORT.test(String((event.input as { code?: unknown } | undefined)?.code ?? ""))) return
+        if (outer && isShowReport((event.input as { code?: unknown } | undefined)?.code)) return
         if (outer) deny(DENY_EXECUTE)
         if (CONTEXT_TOOL.test(event.tool)) deny(DENY_MEMBER_TOOL)
         if (shell) {
@@ -1640,6 +1952,26 @@ export default Plugin.define({
           input.command = cleanEnvShell(input.command)
           return
         }
+      }
+      // Orchestrator state read: allowlist only, one per turn, ≤50 lines (clamped here).
+      // Gate response turns keep their own rights (permission hook above) — not counted here.
+      if (event.tool === "read" && isOrchestratorAgent(agent) && !(agent === AUTO_AGENT && gateResponseTurn(event.sessionID))) {
+        const input = (event.input ?? {}) as { path?: unknown; filePath?: unknown; file_path?: unknown; limit?: unknown }
+        const rawPath = typeof input.path === "string" ? input.path
+          : typeof input.filePath === "string" ? input.filePath
+          : typeof input.file_path === "string" ? input.file_path : undefined
+        if (rawPath !== undefined && stateReadTarget(ctx.location.directory, rawPath) && !envTarget(ctx.location.directory, rawPath)) {
+          const used = stateReadsThisTurn.get(event.sessionID) ?? 0
+          if (used >= STATE_READS_PER_TURN) {
+            log(`deny state-read session=${event.sessionID} tool=read (one per turn)`)
+            throw new Error(DENY_STATE_READ)
+          }
+          stateReadsThisTurn.set(event.sessionID, used + 1)
+          if (typeof input.limit !== "number" || !Number.isFinite(input.limit) || input.limit < 1 || input.limit > STATE_MAX_LINES)
+            input.limit = STATE_MAX_LINES
+          log(`state-read session=${event.sessionID} lines=${input.limit}`)
+        }
+        return
       }
       if (!outer && !shell && !CONTEXT_TOOL.test(event.tool)) return
       if (!isOrchestratorAgent(agent)) return
@@ -1660,9 +1992,11 @@ export default Plugin.define({
         // c25 gatekeeper weak turn with file reading: a search over the tree must not hand out lines of secret files
         // (the read of such a file is refused by the permission hook; grep walks into them on its own).
         if (event.tool === "grep" && agent === AUTO_AGENT && gateResponseTurn(event.sessionID) && gateResponseTools()) {
-          const base = typeof (event.input as { path?: unknown })?.path === "string" ? (event.input as { path: string }).path : ctx.location.directory
+          // grep result paths are relative to the session directory (or absolute); the searched path may be a file,
+          // so resolving rows against it produced ENOTDIR -> envTarget fail-closed -> every match looked secret.
+          const base = ctx.location.directory
           // lines of `loop/**` are not handed out either (a search from the project root walks into it): hidden + hand-over
-          const inLoop = (path: unknown) => typeof path === "string" && (loopTarget(base, path) || loopTarget(ctx.location.directory, resolve(base, path)))
+          const inLoop = (path: unknown) => typeof path === "string" && (loopTarget(base, path) || loopTarget(base, resolve(base, path)))
           const secret = (path: unknown) => typeof path !== "string" || envTarget(base, path) || envTarget(ctx.location.directory, path) || inLoop(path)
           const rows = (event.result as { output?: unknown })?.output
           if (Array.isArray(rows)) {

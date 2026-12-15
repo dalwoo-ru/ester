@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url"
 
 // Gatekeeper (c25): decides the route of every human message in the `prompt` hook, before roles.ts (plugins load in
 // file-name order: gate.ts < roles.ts, spike S3).
-//   weak-direct  → role `explore`: model of the Settings → Roles row `explore`, minimal direct prompt, no tools; light
+//   weak-direct  → role `response`: model of the Settings → Roles row `response` (old id `explore`, now stock), minimal direct prompt, no tools; light
 //                  and medium questions that need nothing read or done
-//   harness      → role `orchestrator` (= strong): model of the row `orchestrator`, the orchestrator prompt and
+//   harness      → role `depth` (= strong): model of the row `depth` (old ids `orchestrator` / `orchestrator-model`), the orchestrator prompt and
 //                  rights — very hard questions, anything to read or do, delegation to the builder slots (the gate
 //                  itself never targets a builder); also the answer to every doubt, error and classifier timeout (2 s).
 //                  The orchestrator decides itself whether it answers directly or delegates: no tag, one cache prefix.
@@ -96,20 +96,23 @@ export default Plugin.define({
     const cfg = settings()
     if (cfg.mode === "off") return
     const homeAgent = cfg.homeAgent
+    let journalWriteErrors = 0 // journal-v2: failed appends since the last successful row (surfaced on that row, never silently swallowed)
     const append = (file: string, row: Record<string, unknown>) => {
       try {
         if (!existsSync(cfg.dir)) mkdirSync(cfg.dir, { recursive: true, mode: 0o700 })
         const path = join(cfg.dir, file)
         const fresh = !existsSync(path)
-        appendFileSync(path, JSON.stringify({ ts: Date.now(), ...row }) + "\n", { mode: 0o600 })
+        const surfaced = journalWriteErrors > 0 ? { journalWriteErrors } : {}
+        appendFileSync(path, JSON.stringify({ ts: Date.now(), ...row, ...surfaced }) + "\n", { mode: 0o600 })
+        journalWriteErrors = 0
         if (fresh) chmodSync(path, 0o600)
-      } catch {}
+      } catch { journalWriteErrors++ }
     }
     const ledger = (row: Record<string, unknown>) => append("decisions.jsonl", row)
     const misroute = (row: Record<string, unknown>) => append("misroutes.jsonl", row)
     if (autoError) ledger({ at: "auto-agent.error", error: autoError })
 
-    // ---- classifier: sessionless generate.text, primary → fallback on error/pause only (GATE_MODELS overrides), one 2 s budget → harness, LRU ----
+    // ---- classifier: sessionless generate.text, primary → fallback on error/pause/timeout/unparseable (GATE_MODELS overrides), LRU ----
     // roles.ts publishes its pause table: a classifier route whose quota is on pause (openai/* shares quota:chatgpt with
     // the alpha model) is skipped at once, the next model of the chain is asked instead.
     const attentionPaused = (model: string) => {
@@ -130,8 +133,8 @@ export default Plugin.define({
       const out = await generate.text({ model: modelRef(model), prompt }, { signal })
       return String(out?.text ?? "")
     }
-    // Settings → Roles rows: `orchestrator` = orchestrator model behind `auto`, `gatekeeper` = classifier model,
-    // `explore` = weak model. Read
+    // Settings → Roles rows: `depth` = orchestrator model behind `auto`, `attention` = classifier model,
+    // `response` = weak model (old ids = fallback). Read
     // from the agent list (same call roles.ts uses for the builder slots), refreshed every 3 s → a change on the Roles
     // page applies to the next message, no restart. No row / no model in it → agent model / DEFAULTS.
     let roles: { home?: string; classifier?: string; weak?: string } = {}, rolesAt = 0
@@ -146,11 +149,16 @@ export default Plugin.define({
           const listed = await ctx.agent?.list?.()
           const agents: any[] = Array.isArray(listed) ? listed : listed?.data ?? []
           const of = (id: string) => rowKey(agents.find(agent => agent?.id === id)?.model)
-          // GATE_HOME_ROW: another row holds the model behind `auto` where the id `orchestrator` is still a primary agent
-          // (a config that keeps the earlier primary): a row there would pin that agent's own model
-          roles = { home: of(env("GATE_HOME_ROW") || core.DEFAULTS.roleHome), classifier: of(core.DEFAULTS.roleClassifier), weak: of(core.DEFAULTS.roleWeak) }
-        } catch {}
-        rolesAt = Date.now()
+          // Roles rows (new Ester names, old ids as fallback so picked models carry over):
+          // home = `depth` (was `orchestrator`; GATE_HOME_ROW may still name `orchestrator-model`),
+          // classifier = `attention` (was `gatekeeper`), weak = `response` (was `explore`, now stock).
+          const homeId = env("GATE_HOME_ROW") || core.DEFAULTS.roleHome
+          const next = { home: of(homeId) ?? of(core.DEFAULTS.roleHome) ?? of("orchestrator") ?? of("orchestrator-model"), classifier: of(core.DEFAULTS.roleClassifier) ?? of("gatekeeper"), weak: of(core.DEFAULTS.roleWeak) ?? of("explore") }
+          // rank 190: an empty read (cold start, rows not loaded yet) is never cached — the next message reads
+          // again (one shared local agent-list call); a failed read keeps the last good rows and retries next time
+          roles = next
+          rolesAt = Object.values(next).some(Boolean) ? Date.now() : 0
+        } catch { rolesAt = 0 }
         rolesLoad = undefined
         return roles
       })()
@@ -214,8 +222,9 @@ export default Plugin.define({
       if (!esterNow.ok) { const key = JSON.stringify(esterNow.errors ?? []); if (!esterSeen.has(key)) { esterSeen.add(key); ledger({ at: "ester-tamper", errors: (esterNow.errors ?? []).slice(0, 5) }) } }
       return esterNow
     }
-    // the part name of a role for the model that answers: only with a named charter that this exact model signed.
-    // A signed model takes part in the arrangement by its own choice: its mark carries the arrangement's name too.
+    // the part name of a role for the model that answers: with a named charter, signed or not (the mark keeps it);
+    // a signed model takes part in the arrangement by its own choice: only its mark carries the arrangement's
+    // name, and only it gets the self-description block (`signedPart`).
     const partOf = (role: string, key: string | null | undefined, name?: string) => {
       const E = esterState()
       // the display name is compared only when it is a real one: while the catalog is not loaded yet the "name" is the
@@ -223,8 +232,9 @@ export default Plugin.define({
       // `fable`, reply signed with the plain model name for the first minute)
       const path = String(key ?? "").split("#")[0], real = name && name !== path.slice(path.lastIndexOf("/") + 1) ? name : undefined
       const signed = E.signed === "*" || ester.isSigned(E, String(key ?? ""), real)
-      const part = core.esterPart(E, role, signed)
-      return { part, arrangement: part ? E.names.name : null }
+      const part = core.esterPart(E, role)
+      const signedPart = core.esterSignedPart(E, role, signed)
+      return { part, signedPart, arrangement: signedPart ? E.names.name : null }
     }
     const nameOf = async (key: string | null | undefined) => {
       const path = (key ?? "").split("#")[0]
@@ -236,7 +246,7 @@ export default Plugin.define({
     const classify = core.makeAttention({ complete, models: attentionChain, paused: attentionPaused })
 
     // ---- state ----
-    type Decision = { id: string; route: string; text: string; ts: number; applied: boolean; dir?: string }
+    type Decision = { id: string; route: string; text: string; ts: number; applied: boolean; dir?: string; escalated?: boolean; layer?: string }
     const last = new Map<string, Decision>()          // per session: previous decision (prev route, /strong text, misroute target)
     const byMessage = new Map<string, any>()          // hook is not exactly-once: one decision per messageID
     const busy = new Map<string, boolean>()           // own map from session.execution.* (no session.status on 2.5.1, S10)
@@ -322,12 +332,16 @@ export default Plugin.define({
     // (`enabled = false`: gone from the model list and the picker) everywhere else, and `model.reload()` re-runs it when the row moves to another provider
     // (checked every 3 s and on every message; no restart). Unknown row / no entry on the row's provider → nothing is
     // removed. Never asked before the Roles rows are readable: an early `baseKey()` would cache a start-up default.
+    // The chosen entry is also forced `status = "active"`: a provider plugin can list its `auto` model as hidden
+    // (claude-agent does: `hidden: true` in its model list), which the catalog turns into `status: "deprecated"`;
+    // the UI then cannot resolve the session's model and labels it `auto (unavailable)` even though it is enabled.
     let autoAt: string | undefined
     try {
       await ctx.model?.transform?.((editor: any) => {
         const autos: string[] = (editor.list?.() ?? []).filter((model: any) => model?.id === "auto").map((model: any) => model.providerID)
         if (!autoAt || !autos.includes(autoAt)) return
         for (const id of autos) if (id !== autoAt) editor.update(id, "auto", (model: any) => { model.enabled = false })
+        editor.update(autoAt, "auto", (model: any) => { model.status = "active" })
       })
     } catch {}
     const placeAuto = async () => {
@@ -338,18 +352,23 @@ export default Plugin.define({
         autoAt = want
         await ctx.model.reload()
         catalogAt = 0
-        ledger({ at: "auto-entry", provider: want })
+        // no ledger row: placement housekeeping flooded decisions.jsonl with auto-entry rows
+        // (250 of 335 rows on 2026-12-13, all provider=claude-agent); errors below still log.
       } catch (error) { ledger({ at: "auto-entry.error", error: String(error).slice(0, 200) }) }
     }
     const autoTimer = setInterval(() => { void placeAuto() }, 3000)
     ;(autoTimer as any).unref?.()
     const isPin = async (key: string | null | undefined) => { const base = await baseKey(); return Boolean(key && (key === base || (isAuto(base) && isAuto(key)))) }
     const paused = (route: string) => Boolean((globalThis as any).__harnessRoutePaused?.(route))
-    // weak model = the `explore` row (DEFAULTS.weakModels when the row has none). A paused model = no weak route
-    // → strong. The builder slots are never a gate target.
+    // Gate target (human decision 2026-12-14, no factory fallback): the `response` row model when
+    // unpaused; else the explicit GATE_WEAK_MODELS env list, first unpaused; else none → the strong
+    // route (Depth). Builder slots are never a gate target.
     const targetFor = async (route: string): Promise<string | undefined> => {
       if (route !== core.RESPONSE) return undefined
-      return [(await roleRows()).weak, ...core.DEFAULTS.weakModels].find(key => key && !paused(key.split("#")[0]))
+      const rowModel = (await roleRows()).weak
+      if (rowModel && !paused(rowModel.split("#")[0])) return rowModel
+      const envList = [...(env("GATE_WEAK_MODELS") ?? "").split(",").map(item => item.trim()).filter(Boolean), ...(core.DEFAULTS.weakModels ?? [])]
+      return envList.find(key => key && !paused(key.split("#")[0]))
     }
     const turnOf = (sessionID: string) => { const turn = response.get(sessionID); return turn && turn.model !== null ? turn : undefined }
     // owned = sessions whose model the gate itself set. { weak, back }: moved to a weak model of another provider (lazy
@@ -384,6 +403,18 @@ export default Plugin.define({
     const roleLookup = (sessionID: string) => { const role = turnOf(sessionID)?.role; return role === "response" ? "weak" : role } // "weak" is the word roles.ts asks for (interface between the two plugins)
     roleLookups.add(roleLookup)
     ;(globalThis as any).__gateRole = (sessionID: string) => { for (const lookup of roleLookups) { const role = lookup(sessionID); if (role) return role } return undefined }
+    // roles.ts: id of the running gate-response turn of a session (read-call cap resets when the turn id changes)
+    const turnLookups: Set<(sessionID: string) => string | undefined> = (globalThis as any).__gateResponseTurnLookups ??= new Set()
+    turnLookups.add((sessionID: string) => turnOf(sessionID)?.id)
+    ;(globalThis as any).__gateResponseTurn = (sessionID: string) => { for (const lookup of turnLookups) { const id = lookup(sessionID); if (id) return id } return undefined }
+    // roles.ts: Response web lookup (TinyFish via ctx_execute) — ledger row marks the turn for the [[deeper]]-rate and Response-token measures
+    const webLookups: Set<(sessionID: string, info: { searches?: number; fetches?: number }) => void> = (globalThis as any).__gateResponseWebLookups ??= new Set()
+    webLookups.add((sessionID: string, info: { searches?: number; fetches?: number }) => {
+      const turn = turnOf(sessionID)
+      if (!turn) return
+      ledger({ at: "response-web", id: turn.id, sessionID, ...info })
+    })
+    ;(globalThis as any).__gateResponseWeb = (sessionID: string, info: { searches?: number; fetches?: number }) => { for (const fn of webLookups) try { fn(sessionID, info) } catch {} }
     // roles.ts: the tools a weak turn keeps (and the only actions it is allowed); undefined = none
     ;(globalThis as any).__gateWeakTools = cfg.weakRead ? new Set<string>(core.RESPONSE_TOOLS) : undefined
     const capped = new Set<string>() // decisions whose weak turn ran into the step cap
@@ -458,25 +489,45 @@ export default Plugin.define({
       const h = core.heuristic(f, { weakRead: cfg.weakRead })
       const hard = core.hardRule(f, { override: input.override, busy: input.busy })
       let verdict = null, fail: string | undefined, call: any = null
-      if (!hard && !f.trivial) {
+      // Softroute (2026-12-13): a busy session is still classified — the verdict lands in the ledger instead of the
+      // old blind spot. Nov-direct (2026-12-13): `decide` no longer ends busy deep by itself — busy with a verdict
+      // follows the verdict, busy without one defaults direct (layer `nov-default-direct`); `plan` still never
+      // moves a running session down (S10), so a busy direct decision is applied deep while the session runs.
+      if ((!hard || hard === "busy") && !f.trivial) {
         await roleRows()
-        const glance = partOf("attention", roles.classifier ?? core.DEFAULTS.models?.[0]).part ? `${core.esterGlance(esterState())}\n` : ""
-        call = await classify(glance + core.attentionPrompt(input.text, { prevRoute: prev?.route, attach: f.attach, weakRead: cfg.weakRead, loopActive: input.loopActive }))
+        const glance = partOf("attention", roles.classifier ?? core.DEFAULTS.models?.[0]).signedPart ? `${core.esterGlance(esterState())}\n` : ""
+        call = await classify(glance + core.attentionPrompt(input.text, { prevRoute: prev?.route, attach: f.attach, weakRead: cfg.weakRead, loopActive: input.loopActive, prevEscalated: Boolean(prev?.escalated) }))
         verdict = call.verdict
         fail = call.fail
       }
       let decision = core.decide({ f, h, verdict, fail, hard, cfg: { ...cfg, loopActive: input.loopActive } })
       // test hook (GATE_RIG=1 + GATE_TEST_WEAK=<marker>; off in live use): a message carrying the marker is sent weak whatever the
       // classifier said — the only way to exercise the escalation hop on purpose
-      if (cfg.testWeak && !input.override && input.text.includes(cfg.testWeak)) decision = { ...decision, route: core.RESPONSE, source: "test", conf: 1, reasons: ["test-weak"] }
+      if (cfg.testWeak && !input.override && input.text.includes(cfg.testWeak)) decision = { ...decision, route: core.RESPONSE, source: "test", conf: 1, reasons: ["test-weak"], layer: "test" }
       return { f, h, hard: hard ?? null, verdict, call, prev, ...decision }
     }
+    // journal-v2 shadow verdict: hard-rule decisions that never ran the classifier (confirm/negative/too-long;
+    // busy is classified since softroute, so a busy verdict already lands in its decision row) held no verdict
+    // to audit. Fire-and-forget AFTER the decision row: classify async, log only, the route is already fixed.
+    // Synthetic deliveries stay out (watchdog/background/override keep zero classifier calls).
+    const SHADOW_HARD = new Set(["busy", "confirm-followup", "negative-followup", "too-long"])
+    const shadowVerdict = (id: string, sessionID: string, text: string, judged: any, busyNow: boolean, loopActiveFlag?: boolean) => (async () => {
+      try {
+        await roleRows()
+        const glance = partOf("attention", roles.classifier ?? core.DEFAULTS.models?.[0]).signedPart ? `${core.esterGlance(esterState())}\n` : ""
+        const call = await classify(glance + core.attentionPrompt(text, { prevRoute: judged.prev?.route, attach: judged.f.attach, weakRead: cfg.weakRead, loopActive: loopActiveFlag, prevEscalated: Boolean(judged.prev?.escalated) }))
+        const cf = core.decide({ f: judged.f, h: judged.h, verdict: call.verdict, fail: call.fail, hard: null, cfg: { ...cfg, loopActive: loopActiveFlag } })
+        ledger({ at: "shadow-verdict", id, sessionID, hard: judged.hard, busy: busyNow, verdict: call.verdict, shadowVerdict: call.verdict, fail: call.fail ?? null, model: call.model ?? null, ms: call.ms, cached: call.cached ?? false, shadowRoute: cf.route, shadowSource: cf.source, shadowConf: cf.conf })
+      } catch (error) { ledger({ at: "shadow-verdict", id, sessionID, hard: judged.hard, busy: busyNow, verdict: null, shadowVerdict: null, fail: "error", error: String(error).slice(0, 200) }) }
+    })()
     const row = (id: string, event: any, text: string, session: any, mode: string, judged: any, extra: Record<string, unknown>) => ({
       at: "decision", id, mode, sessionID: event.sessionID, messageID: event.messageID ?? null, delivery: event.delivery ?? null,
       text: cfg.logText ? text.slice(0, 4000) : undefined, chars: text.length,
       agent: session?.agent ?? null, model: modelKey(session?.model), features: judged.f, heuristic: judged.h, verdict: judged.verdict,
       classifier: judged.call ? { model: judged.call.model ?? null, ms: judged.call.ms, cached: judged.call.cached, calls: judged.call.calls, skipped: judged.call.skipped ?? [], fail: judged.call.fail ?? null } : null,
-      route: judged.route, source: judged.source, conf: judged.conf, reasons: judged.reasons, prevRoute: judged.prev?.route ?? null, ...extra,
+      route: judged.route, source: judged.source, conf: judged.conf, confSrc: judged.verdict ? "classifier" : judged.source, reasons: judged.reasons, prevRoute: judged.prev?.route ?? null, prevHop: judged.prev?.escalated ? 1 : 0, layer: judged.layer ?? null,
+      // nov-direct hop flag: 1 = this no-verdict direct decision may be followed by a [[deeper]] hop; join `escalate` rows by id (withdrawal measure: trailing 7d, min 20 applied, >30% hops or >10% complaints — NOV_WITHDRAW in gate-core.mjs, loop/PLAN.md)
+      hop: judged.layer === "nov-default-direct" ? 1 : 0, ...extra,
     })
     const remember = (sessionID: string, decision: Decision, judged: any) => {
       // a complaint right after a weak turn = implicit bad verdict on that turn
@@ -505,7 +556,8 @@ export default Plugin.define({
             if (skip) { passed(id, { ...session, id: sessionID }, agent); return }
             const judged = await judge({ sessionID, messageID: event.messageID, text, files, agents, skills, override, busy: busyNow, loopActive: loopActive(session?.location?.directory) })
             ledger(row(id, event, text, session, cfg.mode, judged, { agent, agentDefault: !session?.agent, applied: false, hookMs: 0, decideMs: Date.now() - started }))
-            remember(sessionID, { id, route: judged.route, text, ts: started, applied: false }, judged)
+            if (judged.hard && SHADOW_HARD.has(judged.hard) && !judged.verdict) void shadowVerdict(id, sessionID, text, judged, busyNow, loopActive(session?.location?.directory))
+            remember(sessionID, { id, route: judged.route, text, ts: started, applied: false, layer: judged.layer }, judged)
           })().catch(error => ledger({ at: "shadow.error", id, sessionID, error: String(error).slice(0, 200) }))
           return
         }
@@ -623,7 +675,7 @@ export default Plugin.define({
           if (loopWord === "goal" || loopWord === "resume") direct(sessionID, directory, true, `/loop ${loopWord}`)
           else if (loopWord === "clear") direct(sessionID, directory, false, "/loop clear")
           const byName = await nameOf(by)
-          const { part, arrangement } = partOf(core.ROLE[route], by, byName)
+          const { part, signedPart, arrangement } = partOf(core.ROLE[route], by, byName)
           const mark = core.markLine(core.ROLE[route], byName, loopSuffixOf(sessionID, directory), part, arrangement)
           // a message about the loop in a session that does not direct it: the orchestrator is told who does (request-only tail)
           let elsewhere: { id: string; title?: string } | undefined
@@ -633,11 +685,12 @@ export default Plugin.define({
             elsewhere = { id: director, ...(typeof title === "string" && title.trim() ? { title: title.replace(/[\[\]\n\r`]/g, " ").trim().slice(0, 60) } : {}) }
           }
           const turn = response.get(sessionID)
-          if (turn) { turn.mark = mark; turn.part = part }
+          if (turn) { turn.mark = mark; turn.part = signedPart } // turn.part gates the self-description block (signed only); the mark above carries `part` either way
           const label = { id, route, conf: judged.conf, source: judged.source, mode: cfg.mode, mark, ...(judged.cat ? { cat: judged.cat } : {}), ...(judged.carry && route === core.HARNESS ? { carry: judged.carry } : {}), ...(elsewhere ? { director: elsewhere } : {}) }
           try { event.metadata = { ...event.metadata, gate: label } } catch {}
           ledger(row(id, event, text, session, cfg.mode, { ...judged, route }, { agent, agentDefault: !session.agent, decided: judged.route, role: core.ROLE[route] ?? null, target: route === core.HARNESS ? homeModel : pick ?? null, how: route === core.HARNESS ? null : how, applied, note, actions: step.actions, hookMs: Date.now() - started }))
-          remember(sessionID, { id, route, text, ts: started, applied, dir: session?.location?.directory }, judged)
+          remember(sessionID, { id, route, text, ts: started, applied, dir: session?.location?.directory, escalated: Boolean((event.metadata as any)?.gateEscalated), layer: judged.layer }, judged)
+          if (!known && judged.hard && SHADOW_HARD.has(judged.hard) && !judged.verdict) void shadowVerdict(id, sessionID, text, judged, busyNow, loopActive(session?.location?.directory))
         })
       } catch (error) {
         // DOCS: a failing prompt hook means the prompt is not admitted — nothing may escape
@@ -699,18 +752,48 @@ export default Plugin.define({
           // system part per answering model → the cached prefix is the same on every strong turn.
           if (cfg.mode === "enforce" && Array.isArray(event.system) && event.model?.id) {
             const depthKey = `${event.model.providerID}/${event.model.id}`, depthName = await nameOf(depthKey)
-            // the picker entry `<provider>/auto` is not a model: it runs the model of the orchestrator row, and consent
-            // is bound to that model (seen live: the label said `Глубина · Fable 5.2`, the rule-5 line plain `Fable 5.2`)
+            // the picker entry `<provider>/auto` is not a model: it runs the model of the depth row, and consent
+            // is bound to that model. The displayed name is bound to it too: the entry's own catalog name is
+            // static (seen live: session on `auto`, Depth row = sonnet, mark said `Depth · Fable 5.2`)
             const signKey = isAuto(depthKey) ? (await homeKey()) ?? depthKey : depthKey
-            const { part: deep, arrangement: deepArrangement } = partOf("deep", signKey, isAuto(depthKey) ? await nameOf(signKey) : depthName)
+            const signName = isAuto(depthKey) ? await nameOf(signKey) : undefined
+            const displayName = core.depthDisplayName({ entry: depthKey, entryName: depthName, resolvedName: signName })
+            if (isAuto(depthKey) && depthName !== displayName) ledger({ at: "mark-mismatch", sessionID: event.sessionID, entry: depthKey, entryName: depthName, model: signKey, name: displayName })
+            // The part this request signs with is the role that actually answers it, not this
+            // branch: a request run on the Response-row model — picked, or the gate's
+            // quick-answer switch not yet restored (a synthetic follow-on after a quick
+            // answer, seen live signed `Ester · Depth · <Response model>`) — signs Response
+            // and must not be handed the orchestrator's line or `[mark:]` tails.
+            const role = core.answeringRole({ model: signKey, response: (await roleRows()).weak, depth: await homeKey(), ownedResponse: owned.get(event.sessionID)?.weak })
+            const { part, signedPart, arrangement } = partOf(role, signKey, displayName)
             // a named charter and a strong model that is not on it: said once per model in the decision log
-            if (!deep && esterState().named && !esterSeen.has(`unsigned ${depthKey}`)) { esterSeen.add(`unsigned ${depthKey}`); ledger({ at: "ester-unsigned", role: "deep", model: depthKey, asked: signKey, name: depthName, signed: Object.keys(esterState().signed ?? {}) }) }
-            const line = core.markLine("deep", depthName, "", deep, deepArrangement)
-            if (deep) core.esterMessages(event.messages, esterState()) // the charter's paragraph, by the road that reaches every provider
-            event.system.push({ type: "text", text: core.DEPTH_MARK_RULE(line) + (deep ? `\n\n${core.esterBlock(esterState(), "deep")} ${core.esterDepthNote(esterState())}` : "") })
+            if (!signedPart && esterState().named && !esterSeen.has(`unsigned ${signKey}`)) { esterSeen.add(`unsigned ${signKey}`); ledger({ at: "ester-unsigned", role, model: signKey, asked: signKey, name: displayName, signed: Object.keys(esterState().signed ?? {}) }) }
+            const line = core.markLine(role, displayName, "", part, arrangement)
             // in a loop the line also says where the loop stands NOW: handed over at the end of the human message
             const dir = last.get(event.sessionID)?.dir ?? (await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined))?.location?.directory
-            core.markTailMessages(event.messages, line + loopSuffixOf(event.sessionID, dir), deep)
+            const liveLine = line + loopSuffixOf(event.sessionID, dir)
+            if (role === "response") {
+              if (signedPart) core.esterMessages(event.messages, esterState()) // the charter's paragraph, by the road that reaches every provider
+              event.system.push({ type: "text", text: core.RESPONSE_MARK_RULE(liveLine) + (signedPart ? `\n\n${core.esterBlock(esterState(), "response")}` : "") })
+              // the exact line also rides at the end of the last user message (the road that
+              // reaches providers ignoring `system`) — as a bare `[mark:]` tail, not the
+              // quick-answer tail: this turn keeps its tools, only its signature is Response
+              for (let index = (event.messages?.length ?? 0) - 1; index >= 0; index--) {
+                const message = event.messages[index]
+                if (message?.role !== "user") continue
+                const tail = { type: "text", text: core.markTail(liveLine) }
+                event.messages[index] = { ...message, content: typeof message.content === "string" ? [{ type: "text", text: message.content }, tail] : [...(message.content ?? []), tail] }
+                break
+              }
+            } else {
+              if (signedPart) core.esterMessages(event.messages, esterState()) // the charter's paragraph, by the road that reaches every provider
+              event.system.push({ type: "text", text: core.DEPTH_MARK_RULE(line) + (signedPart ? `\n\n${core.esterBlock(esterState(), "deep")} ${core.esterDepthNote(esterState())}` : "") })
+              // cycle-change STATUS link: the core hands it over only for a live cycle mark in a loop-directing
+              // session (loopSuffixOf is "" otherwise → no link outside the loop); a failure here → no link, mark intact
+              let statusPath: string | null = null
+              try { const root = dir ? loopRoot(dir) : undefined; if (root) statusPath = join(root, "loop", "STATUS.md") } catch {}
+              core.markTailMessages(event.messages, liveLine, part, statusPath)
+            }
           }
           return
         }
@@ -792,6 +875,7 @@ export default Plugin.define({
       })
     })
 
+    const outcomePending = new Map<string, any>() // journal-v2: outcome rows awaiting their turn tokens (enriched in `measure` below)
     // Context size after each gated turn. Strong context cap = STEP compaction: at the threshold ONE compaction is
     // requested (runs at the next step boundary) — one cache miss per compaction; a per-message sliding trim would miss
     // the cache on every turn. 2.5.1's own auto-compaction is per model window minus the global `compaction.buffer`,
@@ -802,6 +886,13 @@ export default Plugin.define({
         const answer = [...(messages ?? [])].reverse().find(message => (message.type ?? message.role) === "assistant" && message.tokens)
         const tokens = core.requestTokens(answer?.tokens)
         size.set(sessionID, tokens); cap(size)
+        // journal-v2: append the same outcome id enriched with the turn's tokens (reader sums tokens by route;
+        // the enriched row carries end/wallMs again so the later row fully replaces the plain one for readers)
+        const pending = outcomePending.get(last.get(sessionID)?.id ?? "")
+        if (pending && answer?.tokens) {
+          ledger({ at: "outcome", ...pending, tokens: { input: answer.tokens.input ?? 0, output: answer.tokens.output ?? 0, cacheRead: answer.tokens.cache?.read ?? 0, cacheWrite: answer.tokens.cache?.write ?? 0 } })
+          outcomePending.delete(pending.id)
+        }
         if (!cfg.ctxCap || tokens < cfg.ctxCap) { compacting.delete(sessionID); return }
         if (compacting.has(sessionID) || busy.get(sessionID)) return
         compacting.add(sessionID)
@@ -812,24 +903,29 @@ export default Plugin.define({
 
     // Auto-escalation: the weak model answered with the marker line `[[deeper]]` (it needs a file, an action, or
     // is unsure) → the SAME human text is re-sent as a strong turn. One hop: the re-sent message is an override turn
-    // (no classifier, never weak), and a decision is escalated at most once.
+    // (no classifier, never weak), and a decision is escalated at most once. The re-send happens in the same
+    // session, so the strong turn keeps the human's first message and the whole history up to the hand-over —
+    // including the weak turn's one short why-line before the marker (kept in the ledger row below as `why`).
     const escalated = new Set<string>()
-    // Same hop when the weak turn FAILED (seen live: `explore` row set to a free model → 429 "Free usage limit reached",
+    // Same hop when the weak turn FAILED (seen live: `response` row set to a free model → 429 "Free usage limit reached",
     // the human got an error and no answer): the message goes to the orchestrator, cause `weak-failed`. Never on an
     // interrupt (the human stopped it).
     const escalate = async (sessionID: string, decision: Decision, failed = false) => {
       try {
         if (escalated.has(decision.id) || !decision.text) return
         const overCap = capped.has(decision.id), denied = loopDenied.has(decision.id)
+        let why = ""
         if (!failed && !overCap && !denied) {
           const messages = await ctx.session.context({ sessionID }) as any[]
           const answer = [...(messages ?? [])].reverse().find(message => (message.type ?? message.role) === "assistant")
           const text = (answer?.content ?? []).filter((part: any) => part?.type === "text").map((part: any) => String(part.text ?? "")).join("")
           if (!core.isEscalation(text)) return
+          why = text.split("\n").map(line => line.trim()).filter(line => line && !core.MARK.test(line) && line.replace(/^[`"«\s]+|[`"»\s.!…]+$/g, "").toLowerCase() !== core.ESCALATE && line.replace(/^[`"«\s]+|[`"»\s.!…]+$/g, "").toLowerCase() !== "[[handover]]").join(" ").slice(0, 400)
         }
         if (last.get(sessionID)?.id !== decision.id) return // the human already wrote something else
         escalated.add(decision.id); cap(escalated as any)
-        ledger({ at: "escalate", id: decision.id, sessionID, from: core.RESPONSE, to: core.HARNESS, cause: failed ? "weak-failed" : denied ? "weak-loop" : overCap ? "weak-cap" : "weak-asked" })
+        decision.escalated = true // the next classifier prompt carries prev_hop=1 for this session
+        ledger({ at: "escalate", id: decision.id, sessionID, from: core.RESPONSE, to: core.HARNESS, layer: decision.layer ?? null, hop: 1, cause: failed ? "weak-failed" : denied ? "weak-loop" : overCap ? "weak-cap" : "weak-asked", ...(why ? { why } : {}) })
         misroute({ signal: failed ? "weak-failed" : denied ? "weak-loop" : overCap ? "weak-cap" : "weak-escalated", sessionID, decision: decision.id, route: core.RESPONSE, corrected: core.HARNESS, text: cfg.logText ? decision.text.slice(0, 4000) : undefined })
         overrides.set(sessionID, Date.now())
         await ctx.session.prompt({ sessionID, text: decision.text, metadata: { gateOverride: "strong", gateEscalated: decision.id } })
@@ -847,7 +943,11 @@ export default Plugin.define({
       if (!TERMINAL.test(type)) return
       busy.set(sessionID, false)
       const decision = last.get(sessionID)
-      if (decision) ledger({ at: "outcome", id: decision.id, sessionID, route: decision.route, end: type.slice("session.execution.".length), wallMs: Date.now() - decision.ts })
+      if (decision) {
+        const outcomeRow = { id: decision.id, sessionID, route: decision.route, end: type.slice("session.execution.".length), wallMs: Date.now() - decision.ts }
+        ledger({ at: "outcome", ...outcomeRow })
+        outcomePending.set(decision.id, outcomeRow); cap(outcomePending as any)
+      }
       // a weak message admitted after this event was created owns the session now
       const created = typeof event.created === "number" ? event.created : Date.now()
       if ((response.get(sessionID)?.at ?? Infinity) <= created) response.delete(sessionID)

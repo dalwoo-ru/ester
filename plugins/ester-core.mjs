@@ -53,8 +53,8 @@ export const applyMechanics = (blank, proposal) => {
   }
   return lines.join("\n")
 }
-// part id → the code name of the role in the gate (unchanged ids of the Roles rows)
-export const PART_ROLE = Object.freeze({ attention: "gatekeeper", response: "explore", deep: "orchestrator" })
+// part id → the code name of the role in the gate (Settings → Roles row ids: attention / response / depth)
+export const PART_ROLE = Object.freeze({ attention: "attention", response: "response", deep: "depth" })
 const MIN_REASON = 15
 
 export const sha256 = (text) => createHash("sha256").update(String(text), "utf8").digest("hex")
@@ -297,7 +297,13 @@ export const loadState = (dir) => {
   return { ok: true, named: Boolean(names.name && names.attention && names.response && names.deep), names, paragraph: paragraphOf(rows), signed, everParts, charter }
 }
 export const isSigned = (state, model, displayName) => {
-  const row = state?.signed?.[modelKey(model)]
+  const key = modelKey(model)
+  const row = state?.signed?.[key] ?? Object.entries(state?.signed ?? {}).find(([voted]) => {
+    // Provider aliases may expose the same model id. A signature belongs to the model
+    // family, not to the transport/provider used for the ballot.
+    const id = (value) => String(value).split("/").at(-1).replace(/:free$/i, "").replace(/-free$/i, "")
+    return id(voted) === id(key)
+  })?.[1]
   return Boolean(row && (!row.name || !displayName || row.name === displayName)) // a new version under the same route id shows a new name → not signed
 }
 
@@ -403,15 +409,6 @@ export const register = (dir, file, now) => {
   const scope = scopeCheck(proposal)
   if (!scope.ok) return append(dir, { type: "out-of-scope", proposal: proposal.id, file, sha256: sha256(source), author: proposal.author ?? null, hits: scope.hits }, now)
   return append(dir, { type: "proposal", proposal: proposal.id, file, sha256: sha256(source), author: proposal.author ?? null, kind: proposal.kind, title: proposal.title ?? null }, now)
-}
-// An `amend` round names no winner: the next text is the first standing replacement text of a model other
-// than the one that runs the procedure (part deep), else the first standing replacement text there is.
-export const pickAmendText = (rows, id, round) => {
-  const texts = rows.filter(row => (row.type === "ballot") && row.proposal === id && row.round === round && row.vote === "amend" && row.text)
-  const outside = texts.filter(row => row.part !== "deep")
-  const row = (outside.length ? outside : texts)[0]
-  if (!row) throw new Error(`${id}: round ${round} ended in amend with no replacement text`)
-  return { text: row.text, model: row.model, part: row.part, sample: row.sample, asking: row.asking ?? 1 }
 }
 export const revise = (dir, id, file, by, now) => {
   const rows = readLedger(dir)
@@ -558,6 +555,16 @@ export const runRound = async (dir, id, models, ask, { now, anchor } = {}) => {
   rows = readLedger(dir)
   return { round, outcomes, ...result, tally: tallyRow, rows }
 }
+// An `amend` round names no winner: the next text is the first standing replacement text of a model other
+// than the one that runs the procedure (part deep), else the first standing replacement text there is.
+export const pickAmendText = (rows, id, round) => {
+  const texts = rows.filter(row => (row.type === "ballot") && row.proposal === id && row.round === round && row.vote === "amend" && row.text)
+  const outside = texts.filter(row => row.part !== "deep")
+  const row = (outside.length ? outside : texts)[0]
+  if (!row) throw new Error(`${id}: round ${round} ended in amend with no replacement text`)
+  return { text: row.text, model: row.model, part: row.part, sample: row.sample, asking: row.asking ?? 1 }
+}
+
 
 // A mechanics ballot that passed takes effect only after the person's written confirmation. The person confirms or
 // withholds; the wording is the one that was voted, never edited here.

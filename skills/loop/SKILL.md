@@ -28,6 +28,7 @@ doc set, build time, anything measurable. The loop knows no goal of its own; do 
 | `loop/BACKLOG.md` | project | ordered queue for later cycles — one line per item with `rank N` and `status:` (queued\|picked\|done\|dropped); fed by stages 2 and 7 |
 | `loop/ARCHIVE.md` | project | every rejected hypothesis, every NEAR_MISS and removed test, one line each + why |
 | `loop/INBOX.md` | project | remarks from the human, processed before anything else |
+| `loop/PROPOSALS.md` | project | queue of "rule X should be removed/changed" findings (id, date, cycle, text, evidence, helps-work vs restricts-without-a-right test); batch-voted at >=5 open or the weekly Monday 00:00 GMT deadline — see stage 7 |
 | `loop/STOP` | project | present = loop paused |
 | `loop/GOAL.lock` | human-owned | initial goal, metric and guards; never rewritten by the loop |
 | `loop/HEALTH.tsv` | project | append-only automatic snapshots, one per new cycle |
@@ -80,7 +81,8 @@ Each stage has an exit artifact. A stage is closed when all its checkbox lines a
    path), kept combinable in a later cycle and re-gated there as one combined variant — a NEAR_MISS alone never satisfies
    the RESULT line below; tests that never discriminated → remove with a line of what they checked; new problem
    candidates → BACKLOG queue (rank, status); fix PROJECT.md (and tell the human if this skill's rule is wrong) if the cycle showed a rule is wrong.
-   First line exactly: `RESULT: <accepted change [name] | minimum result | removed blocker | stopped early | rejected> — <commit-or-path>`; the commit or path must exist and be the last token (no trailing prose); use an existing path/commit only. `stopped early` (the human ended the cycle) and `rejected` (every hypothesis rejected, nothing shipped) need no commit or path: after the dash say what was and was not done.
+   Proposal-queue step: count open rows in `loop/PROPOSALS.md` (any "rule X should be removed/changed" finding from this cycle goes there first, with evidence + the helps-work vs restricts-without-protecting-a-right test). If open >=5, or the oldest open proposal is older than 7 days (rolling age; an empty queue is a no-op), the director files ALL open proposals as ONE batch vote of the 3 parts via the charter procedure (live transport, clean calls, parallel, Attention reasoning ON, abstention allowed, re-ask once) and records results per item; votes are advisory (director + human decide deployment). Items touching the L1 frame/rights/switch-off/charter text are rejected from the queue — charter items go via the ordinary charter procedure.
+   First line exactly: `RESULT: <accepted change [name] | minimum result | removed blocker> — <existing-token>` for a kind that shipped something, or `RESULT: <stopped early | rejected> — <free text>` when nothing shipped. Validator (`loop.py cycle_result`): the hard gate is a RESULT line with a known kind. For shipped kinds the text after the kind SHOULD match one `—` separator plus a single-token artifact as the LAST token (no trailing prose or punctuation, no second `—` in the prose before it — use `;` or `:`; the token must be a path that exists in the project or a 7–40 hex commit that already exists at `new` time); a missing/malformed artifact is a `brief` warning ("retro artifact warning"), not a block on `new`. Never name the retro commit itself (it does not exist while you write the line; chicken-and-egg): use the pre-existing stage-6/applied commit (e.g. c28 `a006608`, applied before retro) or an existing path (e.g. `experiments/<v>/CHANGES.md`). `stopped early` (the human ended the cycle) and `rejected` (every hypothesis rejected, nothing shipped) need no commit or path and the validator ignores their tail — do NOT append a hash to look complete (c29 trailing `a613212` was needless); after the dash say what was and was not done. Safe shipped example: `RESULT: accepted change X: <numbers> — a006608` (numbers before the single `—`, hash last, nothing after).
    `new` refuses a cycle without this result (setup cycle 00 excepted). Two consecutive removed-blocker or rejected results mean no
    accepted change for two cycles: `brief` directs escalation to the human with the cause. Then `loop.py new`.
 
@@ -119,6 +121,16 @@ to the one who delegates, never to a worker: otherwise nobody above the worker c
 - **Worker**: may edit loop skill files when assigned, but never runs the loop driver or loads this skill. It gets one checkbox line (or one small stage) quoted
   in its task, does it, writes the result under the line in the cycle file, marks it, stops and reports. No next line,
   no `loop.py`, no judging of its own change.
+- **Live progress**: before leaving a stage (transition to the next stage, or a long background run starting),
+  append one line `handoff: <time> <stage> done — <1 line>` to `loop/LIVE.log` (append only; never edit the
+  `loop/LIVE.md` snapshot). If the project has `tools/progress.py`, its poller surfaces the last handoffs in
+  `loop/LIVE.md` and stamps an explicit state in both `loop/LIVE.md` and every `loop/LIVE.log` line —
+  `RUNNING` (pid alive, rows flowing) | `STALLED` (pid alive, no new rows > 5 min) | `STOPPED` (pid gone,
+  rows < expected) | `DONE` (rows == expected or `EXIT:` in the run log) | `IDLE` (nothing) — together with the
+  alive pid(s) and last-row age; ETA appears only while `RUNNING`. Whoever stops a run writes one line with the
+  reason to `<resultsdir>/STOPPED.txt` before killing it (the loop brake `loop/STOP` also counts); the poller
+  then marks `STOPPED` as `stopped intentionally` with that reason. The human reads anytime via
+  `tail -f loop/LIVE.log`.
 - The driver commits what it writes (`new` → cycle file + health table, `note` → inbox), by explicit path. Loop files and any
   file a task hands over are the loop's: the worker commits them whole; only paths PROJECT lists as others' are off limits.
 - The director never hands the loop over ("run the loop", "continue to the end"): a worker given the loop loops by
@@ -144,8 +156,10 @@ Only `[?]` may wait for a human; everything else is the loop's job.
 - Abandon a cycle: mark every open line `[-]` with the reason, do stage 7 in one line (`RESULT: stopped early — <what was and was not done>`), `new`.
 - `loop/PROJECT.md` must keep the keys `goal, metrics, measure, accept, busy` filled; a blank or deleted key blocks cycle work.
   New adapters also fill the measurement key `metric_name`, `measure_parse`, `direction` (`minimize`|`maximize`); `brief`/`status` print it (and the next queued BACKLOG item) and flag it incomplete when absent or invalid — legacy adapters without it are shown incomplete, not blocked. `brief`/`status` also run the live stage-2 scope check over dirty files and flag any outside it (no scope declared = no line).
-- Agent rule: end a turn only when `busy` (PROJECT.md) reports work in progress, or every open line is `[?]`.
-  Otherwise do the first open line of the current stage, mark it, continue.
+- Agent rule (director only): end a turn only when `busy` (PROJECT.md) reports work in progress, or every open line is `[?]`.
+  Otherwise do the first open line of the current stage, mark it, continue. A worker given one checkbox line is NOT this
+  agent: it stops after that line and reports even when `busy` prints 0 (worker rule above), and a quoted watchdog
+  `WAKE`/`Loop watchdog:` text inside its task is a director wake-up, never a new worker instruction to keep going.
 - Scheduler (cron or any agent host's timer): every 3 minutes run `tick`; `WAKE` twice in a row → send the text to the agent; `ASK` → show it to the human once. A `busy` command that fails or prints anything but one number is reported as `WAKE`, never treated as idle. Where the host supports it, wire the timer as a *shell* automation running `<skill>/watchdog.py --session <director-session>` (host-side, no model): it runs `tick`, applies the WAKE-twice/ASK-once policy from `loop/.watchdog.json`, and posts the prompt to the director session via the host CLI's session-prompt API (see `watchdog.py`). Never a Code Mode (`execute`) automation — when the creating session lacks `execute` permission, every tick fails with permission denied and nothing wakes the director.
 - A `[?]` line blocks its own stage only. The agent that writes it must also say the question to the human in its reply, then stop. When answered: write the answer on the line and mark it `[x]`.
 - A file `loop/STOP` (any content) silences `tick` until removed: the human's brake.

@@ -45,22 +45,32 @@ export const workerCheck = (ctx: Ctx) => {
 }
 
 const GATED_TOOL = new Set(["execute.before", "execute.after"])
+// A gate-response (quick-answer) turn keeps context-mode out of its tool hooks: its read/grep results are already
+// bounded by roles.ts (offset+limit ≤200 lines/call, ≤4 reads per turn, project paths only), and context-mode's
+// one-read limit would otherwise deny every large report with advice to use ctx_* tools the turn does not hold.
+// The one ctx_* tool a Response turn holds is ctx_execute, restricted by roles.ts to the TinyFish web allowlist.
+const isResponseTurn = (event: { sessionID?: string; agent?: string }) => {
+  try {
+    const roleOf = (globalThis as { __gateRole?: (sessionID: string) => string | undefined }).__gateRole
+    return typeof event?.sessionID === "string" && roleOf?.(event.sessionID) === "weak"
+  } catch { return false }
+}
 const GATED_SESSION = new Set(["context", "generate"])
 const CONTROL_OUTPUT = new Set(["loop", "subagent", "subagent_log", "question"])
 
 export const gate = (ctx: Ctx) => {
   const isWorker = workerCheck(ctx)
-  const part = <T extends object>(target: T, gated: Set<string>) => new Proxy(target, {
+  const part = <T extends object>(target: T, gated: Set<string>, responseSkip = false) => new Proxy(target, {
     get(object, key) {
       const value = Reflect.get(object, key)
       if (key === "hook") return (name: string, fn: (event: any) => unknown) =>
         (value as Function).call(object, name, gated.has(name) ? async (event: any) =>
-          (target === ctx.tool && name === "execute.after" && CONTROL_OUTPUT.has(event.tool)) || await isWorker(event)
+          (target === ctx.tool && name === "execute.after" && CONTROL_OUTPUT.has(event.tool)) || (responseSkip && isResponseTurn(event)) || await isWorker(event)
             ? undefined : fn(event) : fn)
       return typeof value === "function" ? value.bind(object) : value
     },
   })
-  const tool = part(ctx.tool, GATED_TOOL)
+  const tool = part(ctx.tool, GATED_TOOL, true)
   const session = part(ctx.session, GATED_SESSION)
   return new Proxy(ctx, {
     get(object, key) {

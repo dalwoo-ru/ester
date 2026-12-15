@@ -14,7 +14,7 @@ const fakeCtx = (modes) => {
     agent: { get: async ({ agentID }) => { if (!(agentID in modes)) throw new Error("unknown"); return { mode: modes[agentID] } } },
     session: {
       marker: "s",
-      get: async ({ sessionID }) => ({ agent: sessionID === "ses-builder" ? "builder" : "orchestrate" }),
+      get: async ({ sessionID }) => ({ agent: sessionID === "ses-builder" ? "builder" : "orchestrator" }),
       hook(name, fn) { assert.equal(this.marker, "s"); hooks.session.set(name, fn) },
     },
     tool: { hook(name, fn) { hooks.tool.set(name, fn) }, transform: async () => "kept" },
@@ -22,7 +22,7 @@ const fakeCtx = (modes) => {
 }
 
 test("context-mode hooks run for primary agents, are skipped for subagents", async () => {
-  const ctx = fakeCtx({ orchestrate: "primary", "builder": "subagent", custom: "subagent" })
+  const ctx = fakeCtx({ orchestrator: "primary", "builder": "subagent", custom: "subagent" })
   const gated = gate(ctx)
   const seen = []
   for (const name of ["execute.before", "execute.after"]) gated.tool.hook(name, event => { seen.push(`${name}:${event.agent ?? event.sessionID}`) })
@@ -30,7 +30,7 @@ test("context-mode hooks run for primary agents, are skipped for subagents", asy
   assert.equal(await gated.tool.transform(), "kept", "other members pass through")
   assert.equal(gated.location.directory, "/p")
 
-  for (const agent of ["orchestrate", "builder", "custom"]) {
+  for (const agent of ["orchestrator", "builder", "custom"]) {
     await ctx.hooks.tool.get("execute.before")({ agent })
     await ctx.hooks.tool.get("execute.after")({ agent })
     await ctx.hooks.session.get("context")({ agent })
@@ -38,13 +38,13 @@ test("context-mode hooks run for primary agents, are skipped for subagents", asy
     await ctx.hooks.session.get("prompt")({ agent })
   }
   assert.deepEqual(seen, [
-    "execute.before:orchestrate", "execute.after:orchestrate", "context:orchestrate", "generate:orchestrate", "prompt:orchestrate",
+    "execute.before:orchestrator", "execute.after:orchestrator", "context:orchestrator", "generate:orchestrator", "prompt:orchestrator",
     "prompt:builder", "prompt:custom",
   ])
 })
 
 test("agent is taken from the session when the event has none; unknown agent falls back to the name", async () => {
-  const ctx = fakeCtx({ orchestrate: "primary" })
+  const ctx = fakeCtx({ orchestrator: "primary" })
   const gated = gate(ctx)
   const seen = []
   gated.tool.hook("execute.after", event => { seen.push(event.sessionID ?? event.agent) })
@@ -57,21 +57,42 @@ test("agent is taken from the session when the event has none; unknown agent fal
 })
 
 test("primary control tool outputs bypass context-mode after hook", async () => {
-  const ctx = fakeCtx({ orchestrate: "primary" })
+  const ctx = fakeCtx({ orchestrator: "primary" })
   const gated = gate(ctx)
   const seen = []
   gated.tool.hook("execute.after", event => { seen.push(event.tool); event.result = "ctx_search stub" })
   gated.tool.hook("execute.before", event => { seen.push(`before:${event.tool}`) })
   for (const tool of ["loop", "subagent", "subagent_log", "question"]) {
-    const event = { agent: "orchestrate", tool, result: "x".repeat(10000) }
+    const event = { agent: "orchestrator", tool, result: "x".repeat(10000) }
     await ctx.hooks.tool.get("execute.after")(event)
     assert.equal(event.result, "x".repeat(10000), tool)
   }
-  const ordinary = { agent: "orchestrate", tool: "read", result: "original" }
+  const ordinary = { agent: "orchestrator", tool: "read", result: "original" }
   await ctx.hooks.tool.get("execute.after")(ordinary)
-  await ctx.hooks.tool.get("execute.before")({ agent: "orchestrate", tool: "loop" })
+  await ctx.hooks.tool.get("execute.before")({ agent: "orchestrator", tool: "loop" })
   assert.equal(ordinary.result, "ctx_search stub")
   assert.deepEqual(seen, ["read", "before:loop"])
+})
+
+test("gate-response (weak) turn skips context-mode tool hooks so large project reads stay possible", async () => {
+  const ctx = fakeCtx({ orchestrator: "primary" })
+  const gated = gate(ctx)
+  const seen = []
+  globalThis.__gateRole = sessionID => sessionID === "ses-weak" ? "weak" : undefined
+  try {
+    gated.tool.hook("execute.before", event => { seen.push(`before:${event.tool}`) })
+    gated.tool.hook("execute.after", event => { seen.push(`after:${event.tool}`) })
+    gated.session.hook("context", event => { seen.push(`context:${event.sessionID ?? event.agent}`) })
+    for (const tool of ["read", "grep"]) {
+      const event = { sessionID: "ses-weak", agent: "auto", tool, result: "raw" }
+      await ctx.hooks.tool.get("execute.before")(event)
+      await ctx.hooks.tool.get("execute.after")(event)
+      assert.equal(event.result, "raw")
+    }
+    await ctx.hooks.session.get("context")({ sessionID: "ses-weak" })
+    await ctx.hooks.tool.get("execute.before")({ sessionID: "ses-main", agent: "auto", tool: "read" })
+    assert.deepEqual(seen, ["context:ses-weak", "before:read"])
+  } finally { delete globalThis.__gateRole }
 })
 
 test("gate stays out while the config itself still loads context-mode", () => {

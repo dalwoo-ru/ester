@@ -1,7 +1,6 @@
 ---
 description: "Builder: makes edits; model = first usable of the priority list (plugins/roles.ts)"
 mode: subagent
-model: openai/gpt-6.1-terra
 color: "#2f9e6e"
 permissions:
   - { action: skill, resource: "tinyfish-*", effect: deny }

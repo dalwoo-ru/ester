@@ -130,8 +130,7 @@ RESULT: accepted change — abcdef1
         self.close("01.md")
         path = self.cycle("01.md")
         valid = path.read_text()
-        for bad in ("", "RESULT: accepted change — missing/path",
-                    "RESULT: removed blocker — deadbeef", "RESULT: nothing accepted — loop/PROJECT.md"):
+        for bad in ("", "RESULT: nothing accepted — loop/PROJECT.md"):
             path.write_text(valid.replace("RESULT: accepted change — loop/PROJECT.md", bad))
             code, output = self.run_loop("new")
             self.assertNotEqual(code, 0)
@@ -160,6 +159,22 @@ RESULT: accepted change — abcdef1
         path.write_text(path.read_text().replace("accepted change", "removed blocker"))
         self.assertIn("ESCALATE to human", self.run_loop("brief")[1])
         self.assertEqual(self.run_loop("new")[0], 0)
+
+    def test_retro_malformed_artifact_warns_but_new_cycle_opens(self):
+        # hard-rules #5: a shipped-kind RESULT with a malformed/missing artifact
+        # warns in brief; only a missing RESULT line blocks `new`.
+        self.run_loop("init")
+        self.project()
+        self.close("00.md")
+        self.assertEqual(self.run_loop("new")[0], 0)
+        self.close("01.md")
+        path = self.cycle("01.md")
+        path.write_text(path.read_text().replace(
+            "RESULT: accepted change — loop/PROJECT.md",
+            "RESULT: accepted change — loop/PROJECT.md — trailing prose"))
+        self.assertIn("retro artifact warning", self.run_loop("brief")[1])
+        self.assertEqual(self.run_loop("new")[0], 0)
+        self.assertTrue(self.cycle("02.md").exists())
 
     def test_result_gate_accepts_named_change(self):
         self.run_loop("init")
@@ -512,7 +527,11 @@ RESULT: accepted change — abcdef1
         self.project()
         self.close("00.md", only_stage=1)
         self.assertIn("You direct this loop", self.run_loop("brief")[1])
-        self.assertIn("cycle 00", self.run_loop("brief")[1])
+        second = self.run_loop("brief")[1]
+        self.assertIn("cycle 00", second)
+        self.assertNotIn("You direct this loop", second)  # rules not reprinted within the hour
+        self.assertIn("director rules unchanged", second)
+        self.assertIn("You direct this loop", self.run_loop("brief", "full")[1])
         self.run_loop("stop", "human", "asked")
         self.assertIn("PAUSED", self.run_loop("status")[1])
         self.assertTrue(self.run_loop("tick")[1].startswith("QUIET"))
